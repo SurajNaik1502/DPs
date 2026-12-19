@@ -4,5 +4,14 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   base: "/DPs/",
   plugins: [react()],
-  server: { port: 5173, host: true },
+  server: {
+    port: 5173,
+    strictPort: true,
+    host: true,
+    hmr: {
+      protocol: "ws",
+      host: "localhost",
+      port: 5173,
+    },
+  },
 });

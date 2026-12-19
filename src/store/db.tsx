@@ -159,6 +159,42 @@ export async function savePurchaseToDb(purchase: {
   return response.json();
 }
 
+export async function saveRecipeToDb(recipe: {
+  id?: string;
+  code: string;
+  name: string;
+  kind: "sub" | "menu";
+  yieldQty: number;
+  yieldUnitId: string;
+  notes: string;
+  lines: Array<{
+    id: string;
+    source: "item" | "recipe";
+    refId: string;
+    qty: number;
+    unitId: string;
+  }>;
+}) {
+  const isUpdate = Boolean(recipe.id);
+  const response = await fetch(
+    isUpdate
+      ? `http://localhost:3001/api/recipes/${encodeURIComponent(recipe.id!)}`
+      : "http://localhost:3001/api/recipes",
+    {
+      method: isUpdate ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(recipe),
+    },
+  );
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || "Failed to save recipe");
+  }
+
+  return response.json();
+}
+
 export async function importPurchasesToDb(
   purchases: Array<{
     batchNo: string;
@@ -190,6 +226,92 @@ export async function importPurchasesToDb(
     imported: number;
     purchases: Purchase[];
   }>;
+}
+
+export async function importItemsToDb(
+  items: Array<{
+    itemCode: string;
+    itemDesc: string;
+    category: string;
+    baseUnit: string;
+    isActive: boolean;
+  }>,
+) {
+  const response = await fetch("http://localhost:3001/api/items/bulk", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ items }),
+  });
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || "Failed to import items");
+  }
+
+  return response.json() as Promise<{ imported: number; items: unknown[] }>;
+}
+
+export async function importRecipesToDb(
+  recipes: Array<{
+    recipeName: string;
+    totalQuantity: number;
+    prepDate: string;
+    ingredients: Array<{ itemName: string; quantity: number }>;
+  }>,
+) {
+  const response = await fetch("http://localhost:3001/api/recipes/bulk", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ recipes }),
+  });
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || "Failed to import recipes");
+  }
+
+  return response.json() as Promise<{ imported: number; recipes: unknown[] }>;
+}
+
+export async function saveConversionToDb(conversion: {
+  id?: string;
+  fromUnitId: string;
+  toUnitId: string;
+  factor: number;
+  itemId?: string;
+  notes?: string;
+}) {
+  const isUpdate = Boolean(conversion.id);
+  const response = await fetch(
+    isUpdate
+      ? `http://localhost:3001/api/conversions/${encodeURIComponent(conversion.id!)}`
+      : "http://localhost:3001/api/conversions",
+    {
+      method: isUpdate ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(conversion),
+    },
+  );
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || "Failed to save unit conversion");
+  }
+  return response.json();
+}
+
+export async function deleteConversionFromDb(id: string) {
+  const response = await fetch(
+    `http://localhost:3001/api/conversions/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+    },
+  );
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || "Failed to delete unit conversion");
+  }
+  return response.json();
 }
 
 interface Store {

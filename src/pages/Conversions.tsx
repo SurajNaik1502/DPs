@@ -1,19 +1,43 @@
 import { useState } from "react";
 import { Modal } from "../components/Modal";
 import { unitCode } from "../lib/units";
-import { uid, useStore } from "../store/db";
+import {
+  deleteConversionFromDb,
+  saveConversionToDb,
+  useStore,
+} from "../store/db";
 import type { Conversion } from "../types";
 
 export function Conversions() {
-  const { state, save } = useStore();
+  const { state, refreshFromDb } = useStore();
   const [edit, setEdit] = useState<Conversion | null>(null);
 
-  const persist = (c: Conversion) => {
-    const next = c.id
-      ? state.conversions.map((x) => (x.id === c.id ? c : x))
-      : [...state.conversions, { ...c, id: uid("c") }];
-    save({ ...state, conversions: next });
-    setEdit(null);
+  const persist = async (conversion: Conversion) => {
+    try {
+      await saveConversionToDb(conversion);
+      await refreshFromDb();
+      setEdit(null);
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : "Failed to save unit conversion",
+      );
+    }
+  };
+
+  const remove = async (id: string) => {
+    if (!window.confirm("Delete this unit conversion?")) return;
+    try {
+      await deleteConversionFromDb(id);
+      await refreshFromDb();
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : "Failed to delete unit conversion",
+      );
+    }
   };
 
   return (
@@ -22,7 +46,8 @@ export function Conversions() {
         <div>
           <h2>Unit conversion master</h2>
           <p className="muted">
-            Global factors (kg ↔ g) plus item-specific ones (curry leaf bunch → g, oil L → kg).
+            Global factors (kg ↔ g) plus item-specific ones (curry leaf bunch →
+            g, oil L → kg).
           </p>
         </div>
         <button
@@ -64,8 +89,17 @@ export function Conversions() {
                 </td>
                 <td className="muted">{c.notes ?? "—"}</td>
                 <td>
-                  <button className="btn ghost small" onClick={() => setEdit(c)}>
+                  <button
+                    className="btn ghost small"
+                    onClick={() => setEdit(c)}
+                  >
                     Edit
+                  </button>
+                  <button
+                    className="btn ghost small"
+                    onClick={() => remove(c.id)}
+                  >
+                    Delete
                   </button>
                 </td>
               </tr>
@@ -74,13 +108,18 @@ export function Conversions() {
         </table>
       </div>
       {edit && (
-        <Modal title={edit.id ? "Edit conversion" : "New conversion"} onClose={() => setEdit(null)}>
+        <Modal
+          title={edit.id ? "Edit conversion" : "New conversion"}
+          onClose={() => setEdit(null)}
+        >
           <div className="form-grid">
             <div>
               <label>From unit</label>
               <select
                 value={edit.fromUnitId}
-                onChange={(e) => setEdit({ ...edit, fromUnitId: e.target.value })}
+                onChange={(e) =>
+                  setEdit({ ...edit, fromUnitId: e.target.value })
+                }
               >
                 {state.units.map((u) => (
                   <option key={u.id} value={u.id}>
@@ -91,7 +130,10 @@ export function Conversions() {
             </div>
             <div>
               <label>To unit</label>
-              <select value={edit.toUnitId} onChange={(e) => setEdit({ ...edit, toUnitId: e.target.value })}>
+              <select
+                value={edit.toUnitId}
+                onChange={(e) => setEdit({ ...edit, toUnitId: e.target.value })}
+              >
                 {state.units.map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.code}
@@ -105,14 +147,18 @@ export function Conversions() {
                 type="number"
                 step="any"
                 value={edit.factor}
-                onChange={(e) => setEdit({ ...edit, factor: Number(e.target.value) })}
+                onChange={(e) =>
+                  setEdit({ ...edit, factor: Number(e.target.value) })
+                }
               />
             </div>
             <div>
               <label>Item (optional)</label>
               <select
                 value={edit.itemId ?? ""}
-                onChange={(e) => setEdit({ ...edit, itemId: e.target.value || undefined })}
+                onChange={(e) =>
+                  setEdit({ ...edit, itemId: e.target.value || undefined })
+                }
               >
                 <option value="">Global</option>
                 {state.items.map((i) => (
@@ -124,7 +170,10 @@ export function Conversions() {
             </div>
             <div className="span-2">
               <label>Notes</label>
-              <input value={edit.notes ?? ""} onChange={(e) => setEdit({ ...edit, notes: e.target.value })} />
+              <input
+                value={edit.notes ?? ""}
+                onChange={(e) => setEdit({ ...edit, notes: e.target.value })}
+              />
             </div>
           </div>
           <div className="modal-actions">

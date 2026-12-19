@@ -37,8 +37,7 @@ export function PurchasePage() {
       )
       .filter((p) => {
         const item = state.items.find((i) => i.id === p.itemId);
-        const blob =
-          `${p.batchNo} ${p.supplier} ${item?.name ?? ""}`.toLowerCase();
+        const blob = `${p.batchNo} ${item?.name ?? ""}`.toLowerCase();
         return blob.includes(q.toLowerCase());
       });
   }, [state, q]);
@@ -170,97 +169,52 @@ export function PurchasePage() {
         const errors: string[] = [];
 
         rows.forEach((row, index) => {
-          const itemValue = String(
-            getValue(row, ["Item", "Item Name", "Item Code"]),
+          const itemName = String(
+            getValue(row, ["Item", "Item Name", "Item Description"]),
           ).trim();
-          const unitValue = String(
-            getValue(row, ["Unit", "Unit Code", "Purchase Unit"]),
-          ).trim();
-
-          const itemCodeMatch = itemValue.match(
-            /^([A-Za-z]+[- ]?\d+)(?:\s+|$)/,
-          );
-          const extractedItemCode = itemCodeMatch
-            ? itemCodeMatch[1].replace(/\s/g, "-").toUpperCase()
-            : "";
-          const extractedItemName = extractedItemCode
-            ? itemValue.slice(itemCodeMatch![0].length).trim()
-            : itemValue;
-
-          const itemKey = normalizedKey(extractedItemName || itemValue);
-          const item = state.items.find(
-            (candidate) =>
-              normalizedKey(candidate.name) === itemKey ||
-              normalizedKey(candidate.code) === normalizedKey(itemValue) ||
-              (extractedItemCode &&
-                normalizedKey(candidate.code) ===
-                  normalizedKey(extractedItemCode)),
-          );
-
-          const unitAlias: Record<string, string> = {
-            ltr: "u-l",
-            litre: "u-l",
-            liter: "u-l",
-            kgs: "u-kg",
-            kilogram: "u-kg",
-            kg: "u-kg",
-            grams: "u-g",
-            gram: "u-g",
-            g: "u-g",
-            ml: "u-ml",
-            pcs: "u-pcs",
-            pieces: "u-pcs",
-            bnch: "u-bunch",
-            bunch: "u-bunch",
-          };
-          const unitKey = normalizedKey(unitValue);
-          const aliasedUnitId = unitAlias[unitKey];
-          const unit = state.units.find(
-            (candidate) =>
-              aliasedUnitId === candidate.id ||
-              normalizedKey(candidate.code) === unitKey ||
-              normalizedKey(candidate.name) === unitKey ||
-              normalizedKey(candidate.id) === unitKey,
-          );
+          const itemKey = normalizedKey(itemName);
+          const item =
+            state.items.find(
+              (candidate) =>
+                normalizedKey(candidate.name) === itemKey ||
+                normalizedKey(candidate.code) === itemKey,
+            ) ??
+            state.items.find((candidate) => {
+              const nameKey = normalizedKey(candidate.name);
+              return (
+                itemKey.length > 2 &&
+                (nameKey.includes(itemKey) || itemKey.includes(nameKey))
+              );
+            });
 
           const date = dateValue(getValue(row, ["Date", "Purchase Date"]));
           const qty = numberValue(getValue(row, ["Qty", "Quantity"]));
+          const rate = numberValue(
+            getValue(row, ["Rate", "Unit Rate", "Price"]),
+          );
 
-          if (!item && !extractedItemName && !itemValue)
-            errors.push(`Row ${index + 2}: item is required`);
-          if (!unit)
-            errors.push(`Row ${index + 2}: unknown unit "${unitValue}"`);
-          if (!date)
+          if (!itemName) errors.push(`Row ${index + 2}: item is required`);
+          if (itemName && !item)
             errors.push(
-              `Row ${index + 2}: invalid date "${getValue(row, ["Date", "Purchase Date"])}"`,
+              `Row ${index + 2}: item "${itemName}" was not found in Item Master`,
             );
+          if (!date) errors.push(`Row ${index + 2}: invalid purchase date`);
           if (qty <= 0)
             errors.push(`Row ${index + 2}: quantity must be greater than zero`);
 
-          if (
-            unit &&
-            date &&
-            qty > 0 &&
-            (item || extractedItemName || itemValue)
-          ) {
+          if (item && date && qty > 0) {
             purchases.push({
-              batchNo: String(
-                getValue(row, ["Batch No", "Batch", "Batch Number"]),
-              ).trim(),
+              batchNo: "To be generated",
               date,
-              supplier: String(getValue(row, ["Supplier", "Vendor"])).trim(),
-              itemId: item?.id ?? "",
-              itemCode: extractedItemCode || (item?.code ?? ""),
-              itemName: item?.name ?? (extractedItemName || itemValue),
+              supplier: "",
+              itemId: item.id,
+              itemCode: item.code,
+              itemName: item.name,
               qty,
-              unitId: unit.id,
-              rate: numberValue(getValue(row, ["Rate", "Unit Rate", "Price"])),
-              taxPct: numberValue(
-                getValue(row, ["Tax %", "Tax", "Tax Percent"]),
-              ),
-              freight: numberValue(
-                getValue(row, ["Freight", "Freight Charge"]),
-              ),
+              unitId: "KG",
+              rate,
+              taxPct: 0,
+              freight: 0,
               createdBy: user?.id ?? "usr-purchase",
             });
           }
@@ -336,28 +290,13 @@ export function PurchasePage() {
   const downloadPurchaseTemplate = () => {
     const workbook = XLSX.utils.book_new();
     const purchaseSheet = XLSX.utils.aoa_to_sheet([
-      [
-        "Batch No",
-        "Date",
-        "Supplier",
-        "Item",
-        "Qty",
-        "Unit",
-        "Rate",
-        "Tax %",
-        "Freight",
-      ],
+      ["Purchase Date", "Item", "Quantity", "Rate"],
     ]);
 
     purchaseSheet["!cols"] = [
       { wch: 16 },
+      { wch: 36 },
       { wch: 12 },
-      { wch: 20 },
-      { wch: 32 },
-      { wch: 10 },
-      { wch: 12 },
-      { wch: 12 },
-      { wch: 10 },
       { wch: 12 },
     ];
 
@@ -417,7 +356,7 @@ export function PurchasePage() {
       <div className="card">
         <div className="toolbar">
           <input
-            placeholder="Search batch, supplier, item"
+            placeholder="Search batch or item"
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
@@ -429,7 +368,6 @@ export function PurchasePage() {
                 <th>Batch</th>
                 <th>Date</th>
                 <th>Item</th>
-                <th>Supplier</th>
                 <th className="num">Qty</th>
                 <th className="num">Rate</th>
                 <th className="num">Landed</th>
@@ -444,12 +382,15 @@ export function PurchasePage() {
                     <td data-label="Batch">{p.batchNo}</td>
                     <td data-label="Date">{p.date}</td>
                     <td data-label="Item">{item?.name}</td>
-                    <td data-label="Supplier">{p.supplier}</td>
                     <td data-label="Qty" className="num">
                       {p.qty} {unitCode(state, p.unitId)}
                     </td>
-                    <td data-label="Rate" className="num">{fmtMoney(p.rate)}</td>
-                    <td data-label="Landed" className="num">{fmtMoney(landedCost(p))}</td>
+                    <td data-label="Rate" className="num">
+                      {fmtMoney(p.rate)}
+                    </td>
+                    <td data-label="Landed" className="num">
+                      {fmtMoney(landedCost(p))}
+                    </td>
                     <td data-label="Action">
                       <button
                         className="btn ghost small"
@@ -497,15 +438,6 @@ export function PurchasePage() {
                     type="date"
                     value={edit.date}
                     onChange={(e) => setEdit({ ...edit, date: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label>Supplier</label>
-                  <input
-                    value={edit.supplier}
-                    onChange={(e) =>
-                      setEdit({ ...edit, supplier: e.target.value })
-                    }
                   />
                 </div>
                 <div>
@@ -624,8 +556,8 @@ export function PurchasePage() {
                   <div>
                     <strong>Excel purchase file</strong>
                     <p className="muted">
-                      Columns: Batch No, Date, Supplier, Item, Qty, Unit, Rate,
-                      Tax %, Freight
+                      Columns: Purchase Date, Item, Quantity, Rate. Purchase ID
+                      is generated automatically and Unit defaults to KG.
                     </p>
                   </div>
                   <div className="excel-upload-actions">
@@ -669,7 +601,6 @@ export function PurchasePage() {
                       <tr>
                         <th>Batch</th>
                         <th>Date</th>
-                        <th>Supplier</th>
                         <th>Item</th>
                         <th>Qty</th>
                         <th>Unit</th>
@@ -700,18 +631,6 @@ export function PurchasePage() {
                               value={row.date}
                               onChange={(e) =>
                                 updatePendingRow(index, "date", e.target.value)
-                              }
-                            />
-                          </td>
-                          <td>
-                            <input
-                              value={row.supplier}
-                              onChange={(e) =>
-                                updatePendingRow(
-                                  index,
-                                  "supplier",
-                                  e.target.value,
-                                )
                               }
                             />
                           </td>
@@ -844,15 +763,13 @@ export function PurchasePage() {
                   <table className="purchase-grid">
                     <thead>
                       <tr>
-                        <th>Batch</th>
-                        <th>Date</th>
-                        <th>Supplier</th>
+                        <th>Purchase ID</th>
+                        <th>Purchase Date</th>
+                        <th>Item Code</th>
                         <th>Item</th>
-                        <th>Qty</th>
+                        <th>Quantity</th>
                         <th>Unit</th>
                         <th>Rate</th>
-                        <th>Tax %</th>
-                        <th>Freight</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -860,20 +777,15 @@ export function PurchasePage() {
                         const item = state.items.find(
                           (candidate) => candidate.id === row.itemId,
                         );
-                        const unit = state.units.find(
-                          (candidate) => candidate.id === row.unitId,
-                        );
                         return (
                           <tr key={index}>
-                            <td>{row.batchNo}</td>
+                            <td>Generated</td>
                             <td>{row.date}</td>
-                            <td>{row.supplier}</td>
+                            <td>{item?.code}</td>
                             <td>{item?.name}</td>
                             <td className="num">{row.qty}</td>
-                            <td>{unit?.code}</td>
+                            <td>KG</td>
                             <td className="num">{fmtMoney(row.rate)}</td>
-                            <td className="num">{row.taxPct}%</td>
-                            <td className="num">{fmtMoney(row.freight)}</td>
                           </tr>
                         );
                       })}

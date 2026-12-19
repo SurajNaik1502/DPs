@@ -730,6 +730,27 @@ tr:hover td {
   flex-shrink: 0;
 }
 
+.item-page-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.item-import-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+}
+
+.item-review-grid {
+  min-width: 720px;
+}
+
 @media (max-width: 640px) {
   .card {
     padding: 12px;
@@ -857,6 +878,19 @@ tr:hover td {
 
   .purchase-list-wrap {
     overflow: visible;
+  }
+
+  .item-page-actions {
+    width: 100%;
+  }
+
+  .item-page-actions .btn {
+    flex: 1;
+  }
+
+  .item-import-actions {
+    align-items: stretch;
+    flex-direction: column;
   }
 }
 
