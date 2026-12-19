@@ -1,9 +1,17 @@
-const CACHE_NAME = 'annapurna-v1';
+const CACHE_NAME = 'annapurna-v3';
 const ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.svg', '/icon-512.svg'];
 
 self.addEventListener('install', (event) => {
     event.waitUntil(
-        caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+        Promise.all(ASSETS.map(async (asset) => {
+            const cache = await caches.open(CACHE_NAME);
+            try {
+                const response = await fetch(asset, { cache: 'reload' });
+                if (response.ok) await cache.put(asset, response.clone());
+            } catch (error) {
+                console.warn(`Could not cache ${asset}:`, error);
+            }
+        })).then(() => self.skipWaiting())
     );
 });
 
@@ -18,17 +26,18 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
     if (event.request.method !== 'GET') return;
 
-    event.respondWith(
-        caches.match(event.request).then((cached) => {
-            if (cached) return cached;
+    const url = new URL(event.request.url);
+    if (url.hostname === 'localhost' && url.port === '3001') return;
 
-            return fetch(event.request)
-                .then((response) => {
+    event.respondWith(
+        fetch(event.request)
+            .then((response) => {
+                if (response.ok) {
                     const clone = response.clone();
                     caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-                    return response;
-                })
-                .catch(() => caches.match('/index.html'));
-        })
+                }
+                return response;
+            })
+            .catch(() => caches.match(event.request).then((cached) => cached || caches.match('/index.html')))
     );
 });
