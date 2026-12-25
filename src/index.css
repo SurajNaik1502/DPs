@@ -201,6 +201,30 @@ textarea {
   border-radius: 10px;
 }
 
+.recipe-delete-button {
+  display: inline-grid;
+  width: 32px;
+  height: 32px;
+  padding: 5px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  color: var(--danger);
+  background: transparent;
+  cursor: pointer;
+}
+
+.recipe-delete-button:hover {
+  color: #8f1c14;
+  background: transparent;
+}
+
+.recipe-delete-button svg {
+  display: block;
+  width: 21px;
+  height: 21px;
+}
+
 .error {
   background: #fde8e6;
   color: var(--danger);

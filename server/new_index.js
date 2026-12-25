@@ -663,6 +663,121 @@ app.delete('/api/menu/:code', async (req, res) => {
     }
 });
 
+app.delete('/api/recipes/:code', async (req, res) => {
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        const recipe = await client.query(
+            `SELECT recipe_code FROM recipe WHERE recipe_code=$1 AND is_subrecipe=TRUE FOR UPDATE`,
+            [req.params.code],
+        );
+        if (recipe.rows.length === 0) throw new Error('Component recipe not found');
+        const references = await client.query(`
+            SELECT recipe_code FROM recipe_lines
+            WHERE component_recipe_code=$1 AND recipe_code<>$1
+            UNION
+            SELECT recipe_code FROM menu_master WHERE recipe_code=$1
+            LIMIT 1
+        `, [req.params.code]);
+        if (references.rows.length > 0) {
+            throw new Error('Cannot delete this component recipe because another recipe or menu master uses it.');
+        }
+        await client.query('DELETE FROM batch_preparation WHERE recipe_code=$1', [req.params.code]);
+        await client.query('DELETE FROM recipe_lines WHERE recipe_code=$1', [req.params.code]);
+        await client.query('DELETE FROM recipe WHERE recipe_code=$1', [req.params.code]);
+        await client.query('COMMIT');
+        res.json({ deleted: true, code: req.params.code });
+    } catch (error) {
+        await client.query('ROLLBACK');
+        res.status(400).json({ error: error.message });
+    } finally {
+        client.release();
+    }
+});
+
+app.put('/api/recipes/:code/batches/:batchId', async (req, res) => {
+    const client = await pool.connect();
+    try {
+        const quantity = Number(req.body.yieldQty);
+        const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
+        if (!(quantity > 0)) throw new Error('Batch yield must be greater than zero');
+        if (!lines.some((line) => line.refId && Number(line.qty) > 0)) {
+            throw new Error('Add at least one valid ingredient or component line for this batch');
+        }
+        await client.query('BEGIN');
+        const batch = await client.query(`
+            UPDATE batch_preparation
+            SET prep_date=$1, total_quantity_prepared=$2, yield_unit_code=$3,
+                batch_cost=$4, cost_per_kg=$5
+            WHERE batch_preparation_key=$6 AND recipe_code=$7
+            RETURNING batch_preparation_key
+        `, [
+            req.body.prepDate || new Date().toISOString().slice(0, 10),
+            quantity, normalizeUnitCode(req.body.yieldUnitId),
+            Number.isFinite(Number(req.body.batchCost)) ? Number(req.body.batchCost) : null,
+            Number.isFinite(Number(req.body.costPerKg)) ? Number(req.body.costPerKg) : null,
+            req.params.batchId, req.params.code,
+        ]);
+        if (batch.rows.length === 0) throw new Error('Batch not found for this component recipe');
+
+        await client.query('DELETE FROM batch_recipe_lines WHERE batch_preparation_key=$1', [req.params.batchId]);
+        await client.query('DELETE FROM batch_preparation_items WHERE batch_preparation_key=$1', [req.params.batchId]);
+        for (let index = 0; index < lines.length; index += 1) {
+            const line = lines[index];
+            const qty = Number(line.qty);
+            if (!line.refId || !(qty > 0)) continue;
+            const unit = normalizeUnitCode(line.unitId);
+            if (line.source === 'recipe') {
+                await client.query(`
+                    INSERT INTO batch_recipe_lines (
+                        batch_preparation_key,line_index,source_type,component_recipe_code,quantity,unit_code
+                    ) VALUES ($1,$2,'recipe',$3,$4,$5)
+                `, [req.params.batchId, index, line.refId, qty, unit]);
+            } else {
+                await client.query(`
+                    INSERT INTO batch_recipe_lines (
+                        batch_preparation_key,line_index,source_type,item_code,quantity,unit_code
+                    ) VALUES ($1,$2,'item',$3,$4,$5)
+                `, [req.params.batchId, index, line.refId, qty, unit]);
+                await client.query(`
+                    INSERT INTO batch_preparation_items (batch_preparation_key,item_code,quantity,unit_code)
+                    VALUES ($1,$2,$3,$4)
+                `, [req.params.batchId, line.refId, qty, unit]);
+            }
+        }
+
+        // Keep the current recipe definition aligned with the most recently edited batch;
+        // historical batches retain their own lines and cost snapshots.
+        await client.query(`
+            UPDATE recipe SET yield_qty=$1,yield_unit_code=$2 WHERE recipe_code=$3
+        `, [quantity, normalizeUnitCode(req.body.yieldUnitId), req.params.code]);
+        await client.query('DELETE FROM recipe_lines WHERE recipe_code=$1', [req.params.code]);
+        for (let index = 0; index < lines.length; index += 1) {
+            const line = lines[index];
+            const qty = Number(line.qty);
+            if (!line.refId || !(qty > 0)) continue;
+            if (line.source === 'recipe') {
+                await client.query(`
+                    INSERT INTO recipe_lines (recipe_code,line_index,source_type,component_recipe_code,quantity,unit_code)
+                    VALUES ($1,$2,'recipe',$3,$4,$5)
+                `, [req.params.code, index, line.refId, qty, normalizeUnitCode(line.unitId)]);
+            } else {
+                await client.query(`
+                    INSERT INTO recipe_lines (recipe_code,line_index,source_type,item_code,quantity,unit_code)
+                    VALUES ($1,$2,'item',$3,$4,$5)
+                `, [req.params.code, index, line.refId, qty, normalizeUnitCode(line.unitId)]);
+            }
+        }
+        await client.query('COMMIT');
+        res.json({ code: req.params.code, batchId: req.params.batchId });
+    } catch (error) {
+        await client.query('ROLLBACK');
+        res.status(400).json({ error: error.message });
+    } finally {
+        client.release();
+    }
+});
+
 app.post('/api/recipes', async (req, res) => {
     const client = await pool.connect();
     try {
@@ -710,7 +825,7 @@ app.post('/api/recipes', async (req, res) => {
         }
 
         const yieldQty = Number(r.yieldQty);
-        if (existingCode && !(yieldQty > 0)) {
+        if (recipeKind === 'sub' && !(yieldQty > 0)) {
             throw new Error('Batch yield must be greater than zero');
         }
 
@@ -720,22 +835,6 @@ app.post('/api/recipes', async (req, res) => {
                 UPDATE recipe SET yield_qty=$1, yield_unit_code=$2
                 WHERE recipe_code=$3
             `, [yieldQty, normalizeUnitCode(r.yieldUnitId), code]);
-
-            const batchResult = await client.query(`
-                SELECT batch_preparation_key FROM batch_preparation
-                WHERE batch_preparation_key ~ '^BP-[0-9]+$'
-                ORDER BY CAST(SUBSTRING(batch_preparation_key FROM '([0-9]+)$') AS INTEGER) DESC
-                LIMIT 1
-            `);
-            const currentBatch = batchResult.rows[0]
-                ? Number(batchResult.rows[0].batch_preparation_key.replace(/[^0-9]/g, ''))
-                : 0;
-            batchKey = `BP-${String(currentBatch + 1).padStart(6, '0')}`;
-            await client.query(`
-                INSERT INTO batch_preparation (
-                    batch_preparation_key, recipe_code, prep_date, total_quantity_prepared
-                ) VALUES ($1,$2,$3,$4)
-            `, [batchKey, code, r.prepDate || new Date().toISOString().slice(0, 10), yieldQty]);
         } else {
             await client.query(`
                 INSERT INTO recipe (
@@ -751,27 +850,42 @@ app.post('/api/recipes', async (req, res) => {
                     yield_qty=EXCLUDED.yield_qty,
                     yield_unit_code=EXCLUDED.yield_unit_code
             `, [
-                code,
-                name,
-                (r.kind || 'sub') === 'sub',
-                (r.kind || 'sub') === 'menu',
-                r.notes || r.remarks || '',
-                r.isActive ?? true,
-                yieldQty > 0 ? yieldQty : 1,
-                normalizeUnitCode(r.yieldUnitId),
+                code, name, recipeKind === 'sub', recipeKind === 'menu',
+                r.notes || r.remarks || '', r.isActive ?? true,
+                yieldQty > 0 ? yieldQty : 1, normalizeUnitCode(r.yieldUnitId),
             ]);
-
             if (recipeKind === 'menu') {
-                await client.query(`
-                    UPDATE menu_master SET recipe_code=$1
-                    WHERE menu_code=$2
-                `, [code, r.menuMasterId || r.menuMasterCode || code]);
+                await client.query(`UPDATE menu_master SET recipe_code=$1 WHERE menu_code=$2`, [code, r.menuMasterId || r.menuMasterCode || code]);
             }
+        }
+
+        if (recipeKind === 'sub') {
+            const batchResult = await client.query(`
+                SELECT batch_preparation_key FROM batch_preparation
+                WHERE batch_preparation_key ~ '^BP-[0-9]+$'
+                ORDER BY CAST(SUBSTRING(batch_preparation_key FROM '([0-9]+)$') AS INTEGER) DESC
+                LIMIT 1
+            `);
+            const currentBatch = batchResult.rows[0]
+                ? Number(batchResult.rows[0].batch_preparation_key.replace(/[^0-9]/g, ''))
+                : 0;
+            batchKey = `BP-${String(currentBatch + 1).padStart(6, '0')}`;
+            await client.query(`
+                INSERT INTO batch_preparation (
+                    batch_preparation_key, recipe_code, prep_date,
+                    total_quantity_prepared, yield_unit_code, batch_cost, cost_per_kg
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+            `, [
+                batchKey, code, r.prepDate || new Date().toISOString().slice(0, 10),
+                yieldQty, normalizeUnitCode(r.yieldUnitId),
+                Number.isFinite(Number(r.batchCost)) ? Number(r.batchCost) : null,
+                Number.isFinite(Number(r.costPerKg)) ? Number(r.costPerKg) : null,
+            ]);
         }
 
         await client.query('DELETE FROM recipe_lines WHERE recipe_code = $1', [code]);
         const lines = Array.isArray(r.lines) ? r.lines : [];
-        if (existingCode && !lines.some((line) => line.refId && Number(line.qty) > 0)) {
+        if (recipeKind === 'sub' && !lines.some((line) => line.refId && Number(line.qty) > 0)) {
             throw new Error('Add at least one valid ingredient or component line for this batch');
         }
         for (let index = 0; index < lines.length; index += 1) {
@@ -786,6 +900,14 @@ app.post('/api/recipes', async (req, res) => {
                         quantity, unit_code
                     ) VALUES ($1,$2,'recipe',$3,$4,$5)
                 `, [code, index, line.refId, quantity, normalizeUnitCode(line.unitId)]);
+                if (batchKey) {
+                    await client.query(`
+                        INSERT INTO batch_recipe_lines (
+                            batch_preparation_key, line_index, source_type,
+                            component_recipe_code, quantity, unit_code
+                        ) VALUES ($1,$2,'recipe',$3,$4,$5)
+                    `, [batchKey, index, line.refId, quantity, normalizeUnitCode(line.unitId)]);
+                }
             } else {
                 await client.query(`
                     INSERT INTO recipe_lines (
@@ -795,6 +917,12 @@ app.post('/api/recipes', async (req, res) => {
                 `, [code, index, line.refId, quantity, normalizeUnitCode(line.unitId)]);
 
                 if (batchKey) {
+                    await client.query(`
+                        INSERT INTO batch_recipe_lines (
+                            batch_preparation_key, line_index, source_type,
+                            item_code, quantity, unit_code
+                        ) VALUES ($1,$2,'item',$3,$4,$5)
+                    `, [batchKey, index, line.refId, quantity, normalizeUnitCode(line.unitId)]);
                     await client.query(`
                         INSERT INTO batch_preparation_items (
                             batch_preparation_key, item_code, quantity, unit_code
@@ -807,7 +935,7 @@ app.post('/api/recipes', async (req, res) => {
         }
 
         await client.query('COMMIT');
-        res.status(201).json({ code, name, createdAsBatch: Boolean(existingCode) });
+        res.status(201).json({ code, name, batchId: batchKey, createdAsBatch: Boolean(existingCode) });
     } catch (error) {
         await client.query('ROLLBACK');
         res.status(400).json({ error: error.message });
@@ -898,7 +1026,7 @@ app.put('/api/recipes/:code', async (req, res) => {
 
 app.get('/api/state', async (_req, res) => {
     try {
-        const [users, units, items, purchases, recipes, batches, batchItems, recipeLines, conversions, menus, menuPriceHistory] = await Promise.all([
+        const [users, units, items, purchases, recipes, batches, batchItems, recipeLines, batchRecipeLines, conversions, menus, menuPriceHistory] = await Promise.all([
             pool.query(`SELECT id, name, username, password, role FROM users ORDER BY name`),
             pool.query(`
                 SELECT code AS id, code, name,
@@ -913,9 +1041,10 @@ app.get('/api/state', async (_req, res) => {
             pool.query(`SELECT item_code AS code, item_desc AS name, category, base_unit AS "baseUnitId", is_active AS active FROM item_master ORDER BY item_code`),
             pool.query(`SELECT purchase_id AS id, purchase_id AS "batchNo", purchase_date AS date, '' AS supplier, item_code AS "itemId", quantity AS qty, unit_code AS "unitId", rate, 0 AS "taxPct", 0 AS "freight", 'usr-purchase' AS "createdBy" FROM purchase ORDER BY purchase_date DESC, purchase_id DESC`),
             pool.query(`SELECT recipe_code AS code, recipe_name AS name, is_subrecipe, is_menuitem, remarks, is_active, yield_qty, yield_unit_code FROM recipe ORDER BY recipe_code`),
-            pool.query(`SELECT batch_preparation_key AS id, recipe_code AS "recipeCode", prep_date AS "madeAt", total_quantity_prepared AS qty FROM batch_preparation ORDER BY prep_date DESC`),
+            pool.query(`SELECT batch_preparation_key AS id, recipe_code AS "recipeCode", prep_date AS "madeAt", total_quantity_prepared AS qty, yield_unit_code AS "unitCode", batch_cost AS "batchCost", cost_per_kg AS "costPerKg" FROM batch_preparation ORDER BY prep_date DESC`),
             pool.query(`SELECT batch_preparation_key AS "batchKey", item_code AS "itemCode", quantity, unit_code AS "unitCode" FROM batch_preparation_items`),
             pool.query(`SELECT recipe_code AS "recipeCode", line_index AS "lineIndex", source_type AS "sourceType", item_code AS "itemCode", component_recipe_code AS "componentRecipeCode", quantity, unit_code AS "unitCode" FROM recipe_lines ORDER BY recipe_code, line_index`),
+            pool.query(`SELECT batch_preparation_key AS "batchKey", line_index AS "lineIndex", source_type AS "sourceType", item_code AS "itemCode", component_recipe_code AS "componentRecipeCode", quantity, unit_code AS "unitCode" FROM batch_recipe_lines ORDER BY batch_preparation_key, line_index`),
             pool.query(`SELECT conversion_key AS id, from_unit_code AS "fromUnitId", to_unit_code AS "toUnitId", factor, item_code AS "itemId", notes FROM unit_conversion ORDER BY conversion_key`),
             pool.query(`SELECT menu_code AS id, menu_code AS code, menu_name AS name,
                            recipe_code AS "recipeId", portion_qty AS "portionQty",
@@ -977,7 +1106,18 @@ app.get('/api/state', async (_req, res) => {
                     id: batch.id,
                     madeAt: batch.madeAt,
                     qty: Number(batch.qty),
-                    unitId: 'KG',
+                    unitId: batch.unitCode || recipe.yield_unit_code || 'KG',
+                    batchCost: batch.batchCost == null ? undefined : Number(batch.batchCost),
+                    costPerKg: batch.costPerKg == null ? undefined : Number(batch.costPerKg),
+                    lines: batchRecipeLines.rows
+                        .filter((line) => line.batchKey === batch.id)
+                        .map((line) => ({
+                            id: `${batch.id}-${line.lineIndex}`,
+                            source: line.sourceType,
+                            refId: line.sourceType === 'recipe' ? line.componentRecipeCode : line.itemCode,
+                            qty: Number(line.quantity),
+                            unitId: line.unitCode,
+                        })),
                     notes: '',
                 })),
             };
@@ -1277,6 +1417,77 @@ const ensureRecipeSchema = async () => {
             unit_code VARCHAR(20) NOT NULL REFERENCES units(code),
             PRIMARY KEY (recipe_code, line_index)
         )
+    `);
+    await pool.query(`
+        ALTER TABLE batch_preparation
+        ADD COLUMN IF NOT EXISTS yield_unit_code VARCHAR(20)
+    `);
+    await pool.query(`
+        ALTER TABLE batch_preparation
+        ALTER COLUMN prep_date TYPE TIMESTAMP WITHOUT TIME ZONE
+        USING prep_date::timestamp
+    `);
+    await pool.query(`
+        ALTER TABLE batch_preparation
+        ADD COLUMN IF NOT EXISTS batch_cost NUMERIC(18,4)
+    `);
+    await pool.query(`
+        ALTER TABLE batch_preparation
+        ADD COLUMN IF NOT EXISTS cost_per_kg NUMERIC(18,4)
+    `);
+    await pool.query(`
+        UPDATE batch_preparation bp
+        SET yield_unit_code = COALESCE(r.yield_unit_code, 'KG')
+        FROM recipe r
+        WHERE r.recipe_code = bp.recipe_code
+          AND bp.yield_unit_code IS NULL
+    `);
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS batch_recipe_lines (
+            batch_preparation_key VARCHAR(50) NOT NULL REFERENCES batch_preparation(batch_preparation_key) ON DELETE CASCADE,
+            line_index INTEGER NOT NULL,
+            source_type VARCHAR(20) NOT NULL CHECK (source_type IN ('item', 'recipe')),
+            item_code VARCHAR(50) REFERENCES item_master(item_code),
+            component_recipe_code VARCHAR(50) REFERENCES recipe(recipe_code),
+            quantity NUMERIC(18,3) NOT NULL CHECK (quantity > 0),
+            unit_code VARCHAR(20) NOT NULL REFERENCES units(code),
+            PRIMARY KEY (batch_preparation_key, line_index),
+            CHECK (
+                (source_type = 'item' AND item_code IS NOT NULL AND component_recipe_code IS NULL)
+                OR
+                (source_type = 'recipe' AND item_code IS NULL AND component_recipe_code IS NOT NULL)
+            )
+        )
+    `);
+    await pool.query(`
+        INSERT INTO batch_recipe_lines (
+            batch_preparation_key, line_index, source_type, item_code,
+            component_recipe_code, quantity, unit_code
+        )
+        SELECT source.batch_key, source.line_index, source.source_type,
+               source.item_code, source.component_recipe_code,
+               source.quantity, source.unit_code
+        FROM (
+            SELECT bp.batch_preparation_key AS batch_key,
+                   ROW_NUMBER() OVER (PARTITION BY bp.batch_preparation_key ORDER BY bpi.item_code)::INTEGER - 1 AS line_index,
+                   'item'::VARCHAR AS source_type, bpi.item_code,
+                   NULL::VARCHAR AS component_recipe_code,
+                   bpi.quantity, bpi.unit_code
+            FROM batch_preparation bp
+            JOIN batch_preparation_items bpi USING (batch_preparation_key)
+            UNION ALL
+            SELECT bp.batch_preparation_key AS batch_key,
+                   ROW_NUMBER() OVER (PARTITION BY bp.batch_preparation_key ORDER BY rl.line_index)::INTEGER - 1 AS line_index,
+                   rl.source_type, rl.item_code, rl.component_recipe_code,
+                   rl.quantity, rl.unit_code
+            FROM batch_preparation bp
+            JOIN recipe_lines rl ON rl.recipe_code = bp.recipe_code
+            WHERE NOT EXISTS (
+                SELECT 1 FROM batch_preparation_items bpi
+                WHERE bpi.batch_preparation_key = bp.batch_preparation_key
+            )
+        ) source
+        ON CONFLICT (batch_preparation_key, line_index) DO NOTHING
     `);
     await pool.query(`
         CREATE TABLE IF NOT EXISTS unit_conversion (

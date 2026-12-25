@@ -2,9 +2,22 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import * as XLSX from "xlsx";
 import { Modal } from "../components/Modal";
-import { importRecipesToDb, saveRecipeToDb, uid, useStore } from "../store/db";
+import {
+  deleteRecipeFromDb,
+  importRecipesToDb,
+  saveRecipeBatchToDb,
+  saveRecipeToDb,
+  uid,
+  useStore,
+} from "../store/db";
 import { costPerKg, explodeRecipe, recipeCost } from "../lib/costing";
-import { convertToKg, fmtMoney, fmtQty, unitCode } from "../lib/units";
+import {
+  convertQty,
+  convertToKg,
+  fmtMoney,
+  fmtQty,
+  unitCode,
+} from "../lib/units";
 import type { Recipe, RecipeKind, RecipeLine } from "../types";
 
 function blankLine(): RecipeLine {
@@ -25,12 +38,39 @@ function blankRecipe(kind: RecipeKind = "sub"): Recipe {
   };
 }
 
+function localDateTimeValue(value: string | Date = new Date()) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 16);
+}
+
+function usesEstimatedKgConversion(
+  state: ReturnType<typeof useStore>["state"],
+  unitId: string,
+) {
+  const unit = state.units.find((candidate) => candidate.id === unitId);
+  const kgUnitId = state.units.find(
+    (candidate) => candidate.code.toUpperCase() === "KG",
+  )?.id;
+  return Boolean(
+    unit?.kind === "volume" &&
+    kgUnitId &&
+    convertQty(state, 1, unitId, kgUnitId) == null,
+  );
+}
+
 export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
   const { state, refreshFromDb } = useStore();
   const location = useLocation();
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState("");
   const [edit, setEdit] = useState<Recipe | null>(null);
+  const [editingBatchId, setEditingBatchId] = useState<string | null>(null);
+  const [batchPrepDate, setBatchPrepDate] = useState(() =>
+    localDateTimeValue(),
+  );
   const [expandedId, setExpandedId] = useState<string | null>(
     state.recipes.find(
       (r) =>
@@ -110,12 +150,58 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
     };
 
     try {
-      await saveRecipeToDb(cleaned);
+      if (editingBatchId && recipe.kind === "sub") {
+        const batchRecipe = { ...cleaned, yieldUnitId: recipe.yieldUnitId };
+        const total = recipeCost(state, batchRecipe).total;
+        const kg = convertToKg(state, recipe.yieldQty, recipe.yieldUnitId);
+        await saveRecipeBatchToDb(recipe.code, editingBatchId, {
+          prepDate: batchPrepDate,
+          yieldQty: recipe.yieldQty,
+          yieldUnitId: recipe.yieldUnitId,
+          batchCost: total,
+          costPerKg: kg && kg > 0 ? total / kg : undefined,
+          lines: cleaned.lines,
+        });
+      } else {
+        const total =
+          recipe.kind === "sub" ? recipeCost(state, cleaned).total : undefined;
+        const kg =
+          recipe.kind === "sub"
+            ? convertToKg(state, recipe.yieldQty, recipe.yieldUnitId)
+            : null;
+        await saveRecipeToDb({
+          ...cleaned,
+          prepDate: batchPrepDate,
+          batchCost: total,
+          costPerKg: total != null && kg && kg > 0 ? total / kg : undefined,
+        });
+      }
       await refreshFromDb();
       setEdit(null);
+      setEditingBatchId(null);
     } catch (error) {
       window.alert(
         error instanceof Error ? error.message : "Failed to save recipe",
+      );
+    }
+  };
+
+  const deleteComponent = async (recipe: Recipe) => {
+    if (
+      !window.confirm(
+        `Delete component recipe "${recipe.name}" and all its batches?`,
+      )
+    )
+      return;
+    try {
+      await deleteRecipeFromDb(recipe.code);
+      await refreshFromDb();
+      setExpandedId((current) => (current === recipe.id ? null : current));
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : "Failed to delete component recipe",
       );
     }
   };
@@ -323,6 +409,12 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
           edit.name.trim().toLocaleLowerCase(),
     );
 
+  const startNewRecipe = () => {
+    setEditingBatchId(null);
+    setBatchPrepDate(localDateTimeValue());
+    setEdit(blankRecipe(kind));
+  };
+
   return (
     <div>
       <div className="page-head">
@@ -334,7 +426,7 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
               : "Menu recipe modules that convert component recipes into plated outputs."}
           </p>
         </div>
-        <button className="btn" onClick={() => setEdit(blankRecipe(kind))}>
+        <button className="btn" onClick={startNewRecipe}>
           New {isComponent ? "component recipe" : "menu recipe"}
         </button>
       </div>
@@ -352,7 +444,7 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
             Import Excel
           </button>
         )}
-        <button className="btn" onClick={() => setEdit(blankRecipe(kind))}>
+        <button className="btn" onClick={startNewRecipe}>
           New {isComponent ? "component recipe" : "menu recipe"}
         </button>
       </div>
@@ -373,7 +465,12 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
               <th>Name</th>
               <th>Latest</th>
               <th className="num">Batch cost</th>
-              <th className="num">/ kg</th>
+              <th
+                className="num"
+                title="For litre-based yields, cost per kg is estimated using 1 L ≈ 1 kg unless an exact conversion is configured."
+              >
+                Cost / kg
+              </th>
               <th></th>
             </tr>
           </thead>
@@ -390,31 +487,45 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                     )[0]
                   : null;
 
-              const latestBatchCost =
+              const latestBatchRecipe = latestBatch
+                ? {
+                    ...r,
+                    lines: latestBatch.lines?.length
+                      ? latestBatch.lines
+                      : r.lines,
+                    yieldQty: latestBatch.qty,
+                    yieldUnitId: latestBatch.unitId,
+                  }
+                : r;
+              const calculatedLatestBatchCost =
                 latestBatch && r.kind === "sub"
-                  ? (() => {
-                      const recipeTotal = recipeCost(state, r).total;
-                      const batchShare =
-                        Math.max(r.yieldQty, 0.0001) > 0
-                          ? latestBatch.qty / Math.max(r.yieldQty, 0.0001)
-                          : 0;
-                      return recipeTotal * batchShare;
-                    })()
+                  ? recipeCost(state, latestBatchRecipe).total
                   : recipeCost(state, r).total;
+              const latestBatchCost =
+                latestBatch?.batchCost ?? calculatedLatestBatchCost;
 
               const latestPerKg =
                 latestBatch && r.kind === "sub"
                   ? (() => {
-                      const kgValue = convertToKg(
-                        state,
-                        latestBatch.qty,
-                        latestBatch.unitId,
+                      return (
+                        latestBatch.costPerKg ??
+                        (() => {
+                          const kgValue = convertToKg(
+                            state,
+                            latestBatch.qty,
+                            latestBatch.unitId,
+                          );
+                          return kgValue && kgValue > 0
+                            ? latestBatchCost / kgValue
+                            : kg.perKg;
+                        })()
                       );
-                      return kgValue && kgValue > 0
-                        ? latestBatchCost / kgValue
-                        : kg.perKg;
                     })()
                   : kg.perKg;
+              const latestPerKgEstimated = Boolean(
+                latestBatch &&
+                usesEstimatedKgConversion(state, latestBatch.unitId),
+              );
 
               return (
                 <Fragment key={r.id}>
@@ -443,24 +554,53 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                     </td>
                     <td className="num">{fmtMoney(latestBatchCost)}</td>
                     <td className="num">
-                      {latestPerKg == null ? "—" : fmtMoney(latestPerKg)}
+                      {latestPerKg == null
+                        ? "—"
+                        : `${latestPerKgEstimated ? "≈ " : ""}${fmtMoney(latestPerKg)}`}
                     </td>
                     <td>
                       <div className="row-actions">
-                        <button
-                          className="btn ghost small"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setEdit({
-                              ...structuredClone(r),
-                              menuMasterId:
-                                r.menuMasterId ??
-                                (r.kind === "menu" ? r.code : undefined),
-                            });
-                          }}
-                        >
-                          Edit
-                        </button>
+                        {r.kind === "menu" && (
+                          <button
+                            className="btn ghost small"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingBatchId(null);
+                              setEdit({
+                                ...structuredClone(r),
+                                menuMasterId:
+                                  r.menuMasterId ??
+                                  (r.kind === "menu" ? r.code : undefined),
+                              });
+                            }}
+                          >
+                            Edit
+                          </button>
+                        )}
+                        {r.kind === "sub" && (
+                          <button
+                            type="button"
+                            className="recipe-delete-button"
+                            aria-label={`Delete component recipe ${r.name}`}
+                            title="Delete component recipe"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void deleteComponent(r);
+                            }}
+                          >
+                            <svg
+                              aria-hidden="true"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
+                              <path d="M3 6h18M8 6V4h8v2m3 0-.9 14H5.9L5 6m4 4v6m6-6v6" />
+                            </svg>
+                          </button>
+                        )}
                         <span className="caret">{isExpanded ? "▾" : "▸"}</span>
                       </div>
                     </td>
@@ -497,15 +637,33 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                                     new Date(a.madeAt).getTime(),
                                 )
                                 .map((batch) => {
-                                  const recipeTotal = recipeCost(
+                                  const batchRecipe = {
+                                    ...r,
+                                    lines: batch.lines?.length
+                                      ? batch.lines
+                                      : r.lines,
+                                    yieldQty: batch.qty,
+                                    yieldUnitId: batch.unitId,
+                                  };
+                                  const calculatedCost = recipeCost(
                                     state,
-                                    r,
+                                    batchRecipe,
                                   ).total;
-                                  const batchShare =
-                                    Math.max(r.yieldQty, 0.0001) > 0
-                                      ? batch.qty / Math.max(r.yieldQty, 0.0001)
-                                      : 0;
-                                  const batchCost = recipeTotal * batchShare;
+                                  const batchCost =
+                                    batch.batchCost ?? calculatedCost;
+                                  const kg = convertToKg(
+                                    state,
+                                    batch.qty,
+                                    batch.unitId,
+                                  );
+                                  const batchPerKg =
+                                    batch.costPerKg ??
+                                    (kg && kg > 0 ? batchCost / kg : null);
+                                  const batchPerKgEstimated =
+                                    usesEstimatedKgConversion(
+                                      state,
+                                      batch.unitId,
+                                    );
                                   return (
                                     <div
                                       key={batch.id}
@@ -527,13 +685,34 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                                           Batch cost: {fmtMoney(batchCost)}
                                         </span>
                                         <span>
-                                          Cost /{" "}
-                                          {unitCode(state, r.yieldUnitId)}:{" "}
-                                          {fmtMoney(
-                                            recipeTotal /
-                                              Math.max(r.yieldQty, 0.0001),
-                                          )}
+                                          {batchPerKgEstimated
+                                            ? "Cost / kg (approx.): "
+                                            : "Cost / kg: "}
+                                          {batchPerKg == null
+                                            ? "—"
+                                            : `${batchPerKgEstimated ? "≈ " : ""}${fmtMoney(batchPerKg)}`}
                                         </span>
+                                        <button
+                                          className="btn ghost small"
+                                          onClick={() => {
+                                            setEditingBatchId(batch.id);
+                                            setBatchPrepDate(
+                                              localDateTimeValue(batch.madeAt),
+                                            );
+                                            setEdit({
+                                              ...structuredClone(r),
+                                              yieldQty: batch.qty,
+                                              yieldUnitId: batch.unitId,
+                                              lines: structuredClone(
+                                                batch.lines?.length
+                                                  ? batch.lines
+                                                  : r.lines,
+                                              ),
+                                            });
+                                          }}
+                                        >
+                                          Edit batch
+                                        </button>
                                       </div>
                                     </div>
                                   );
@@ -600,11 +779,13 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
       {edit && (
         <Modal
           title={
-            edit.id
-              ? "Edit recipe"
-              : matchingComponent
-                ? "New batch for component recipe"
-                : "New recipe"
+            editingBatchId
+              ? "Edit batch"
+              : edit.id
+                ? "Edit recipe"
+                : matchingComponent
+                  ? "New batch for component recipe"
+                  : "New recipe"
           }
           onClose={() => setEdit(null)}
         >
@@ -615,6 +796,16 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
             </p>
           )}
           <div className="form-grid">
+            {editingBatchId && (
+              <div>
+                <label>Preparation date and time</label>
+                <input
+                  type="datetime-local"
+                  value={batchPrepDate}
+                  onChange={(event) => setBatchPrepDate(event.target.value)}
+                />
+              </div>
+            )}
             {edit.kind === "menu" && (
               <div>
                 <label>Menu master (ID)</label>
@@ -646,21 +837,31 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                 </select>
               </div>
             )}
-            <div>
-              <label>Code</label>
-              <input
-                value={edit.code}
-                readOnly={edit.kind === "menu"}
-                onChange={(e) => setEdit({ ...edit, code: e.target.value })}
-              />
-            </div>
+            {edit.kind === "menu" && (
+              <div>
+                <label>Code</label>
+                <input value={edit.code} readOnly />
+              </div>
+            )}
             <div>
               <label>Name</label>
               <input
                 value={edit.name}
-                readOnly={edit.kind === "menu"}
+                readOnly={edit.kind === "menu" || Boolean(editingBatchId)}
+                list={
+                  edit.kind === "sub" ? "component-recipe-names" : undefined
+                }
                 onChange={(e) => setEdit({ ...edit, name: e.target.value })}
               />
+              {edit.kind === "sub" && (
+                <datalist id="component-recipe-names">
+                  {state.recipes
+                    .filter((recipe) => recipe.kind === "sub")
+                    .map((recipe) => (
+                      <option key={recipe.id} value={recipe.name} />
+                    ))}
+                </datalist>
+              )}
             </div>
             <div>
               <label>Kind</label>
@@ -791,11 +992,21 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
             Add line
           </button>
           <div className="modal-actions">
-            <button className="btn ghost" onClick={() => setEdit(null)}>
+            <button
+              className="btn ghost"
+              onClick={() => {
+                setEdit(null);
+                setEditingBatchId(null);
+              }}
+            >
               Cancel
             </button>
             <button className="btn" onClick={() => persist(edit)}>
-              {matchingComponent ? "Save new batch" : "Save recipe"}
+              {editingBatchId
+                ? "Save batch changes"
+                : matchingComponent
+                  ? "Save new batch"
+                  : "Save recipe"}
             </button>
           </div>
         </Modal>

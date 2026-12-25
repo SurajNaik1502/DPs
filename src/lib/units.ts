@@ -13,7 +13,8 @@ function edgesFor(conversions: Conversion[], itemId?: string) {
   const out: { from: string; to: string; factor: number }[] = [];
   for (const c of list) {
     out.push({ from: c.fromUnitId, to: c.toUnitId, factor: c.factor });
-    if (c.factor) out.push({ from: c.toUnitId, to: c.fromUnitId, factor: 1 / c.factor });
+    if (c.factor)
+      out.push({ from: c.toUnitId, to: c.fromUnitId, factor: 1 / c.factor });
   }
   return out;
 }
@@ -23,11 +24,13 @@ export function convertQty(
   qty: number,
   fromUnitId: string,
   toUnitId: string,
-  itemId?: string
+  itemId?: string,
 ): number | null {
   if (fromUnitId === toUnitId) return qty;
   const edges = edgesFor(state.conversions, itemId);
-  const queue: { id: string; factor: number }[] = [{ id: fromUnitId, factor: 1 }];
+  const queue: { id: string; factor: number }[] = [
+    { id: fromUnitId, factor: 1 },
+  ];
   const seen = new Set<string>([fromUnitId]);
   while (queue.length) {
     const cur = queue.shift()!;
@@ -46,9 +49,26 @@ export function convertToKg(
   state: AppState,
   qty: number,
   unitId: string,
-  itemId?: string
+  itemId?: string,
 ): number | null {
-  return convertQty(state, qty, unitId, "u-kg", itemId);
+  const kgUnitId = state.units.find(
+    (unit) => unit.code.toUpperCase() === "KG",
+  )?.id;
+  if (!kgUnitId) return null;
+
+  // Prefer configured conversions, including item-specific densities.
+  const converted = convertQty(state, qty, unitId, kgUnitId, itemId);
+  if (converted != null) return converted;
+
+  // Cooked liquid recipes (for example, sambar) can use the common kitchen
+  // estimate 1 L ≈ 1 kg. This is a fallback only; known densities should be
+  // represented by explicit unit conversions.
+  const sourceUnit = state.units.find((unit) => unit.id === unitId);
+  if (sourceUnit?.kind !== "volume") return null;
+  const code = sourceUnit.code.toUpperCase();
+  if (["L", "LTR", "LITRE", "LITER"].includes(code)) return qty;
+  if (["ML", "MILLILITRE", "MILLILITER"].includes(code)) return qty / 1000;
+  return null;
 }
 
 export function fmtQty(n: number, digits = 3) {

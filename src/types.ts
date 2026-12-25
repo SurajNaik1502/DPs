@@ -60,6 +60,9 @@ export interface RecipeBatch {
   madeAt: string;
   qty: number;
   unitId: string;
+  lines?: RecipeLine[];
+  batchCost?: number;
+  costPerKg?: number;
   notes?: string;
 }
 

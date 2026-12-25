@@ -173,6 +173,9 @@ export async function saveRecipeToDb(recipe: {
   yieldQty: number;
   yieldUnitId: string;
   notes: string;
+  prepDate?: string;
+  batchCost?: number;
+  costPerKg?: number;
   lines: Array<{
     id: string;
     source: "item" | "recipe";
@@ -198,6 +201,51 @@ export async function saveRecipeToDb(recipe: {
     throw new Error(error.error || "Failed to save recipe");
   }
 
+  return response.json();
+}
+
+export async function saveRecipeBatchToDb(
+  code: string,
+  batchId: string,
+  batch: {
+    prepDate: string;
+    yieldQty: number;
+    yieldUnitId: string;
+    batchCost?: number;
+    costPerKg?: number;
+    lines: Array<{
+      id: string;
+      source: "item" | "recipe";
+      refId: string;
+      qty: number;
+      unitId: string;
+    }>;
+  },
+) {
+  const response = await fetch(
+    `${API_BASE}/api/recipes/${encodeURIComponent(code)}/batches/${encodeURIComponent(batchId)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(batch),
+    },
+  );
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || "Failed to update batch");
+  }
+  return response.json();
+}
+
+export async function deleteRecipeFromDb(code: string) {
+  const response = await fetch(
+    `${API_BASE}/api/recipes/${encodeURIComponent(code)}`,
+    { method: "DELETE" },
+  );
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || "Failed to delete component recipe");
+  }
   return response.json();
 }
 
