@@ -5,12 +5,12 @@ import { useStore } from "../store/db";
 
 export function Dashboard() {
   const { state, user } = useStore();
-  const plate = state.recipes.find((r) => r.code === "MN-001");
+  const plate = state.recipes.find((r) => r.code === "RC-002");
   const batter = state.recipes.find((r) => r.code === "SR-001");
   const sambar = state.recipes.find((r) => r.code === "SR-002");
   const chutney = state.recipes.find((r) => r.code === "SR-003");
   const menus = menuCosting(state);
-  const plateRow = menus.find((m) => m.menu.code === "MENU-01");
+  const plateRow = menus.find((m) => m.menu.code === "RC-002");
 
   return (
     <div>

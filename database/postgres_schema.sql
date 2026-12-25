@@ -56,8 +56,7 @@ CREATE TABLE IF NOT EXISTS recipes (
     yield_qty NUMERIC(18,3) NOT NULL CHECK (yield_qty > 0),
     yield_unit_id VARCHAR(50) NOT NULL REFERENCES units(id),
     notes TEXT,
-    selling_price NUMERIC(18,2),
-    menu_group VARCHAR(100)
+    selling_price NUMERIC(18,2)
 );
 
 CREATE TABLE IF NOT EXISTS recipe_batches (
@@ -84,31 +83,31 @@ CREATE TABLE IF NOT EXISTS recipe_lines (
     )
 );
 
-CREATE TABLE IF NOT EXISTS menu_items (
-    id VARCHAR(50) PRIMARY KEY,
-    code VARCHAR(50) NOT NULL UNIQUE,
-    name VARCHAR(150) NOT NULL,
-    group_name VARCHAR(100) NOT NULL,
-    recipe_id VARCHAR(50) NOT NULL REFERENCES recipes(id),
+CREATE TABLE IF NOT EXISTS menu_master (
+    menu_code VARCHAR(50) PRIMARY KEY,
+    menu_name VARCHAR(150) NOT NULL,
+    recipe_code VARCHAR(50) UNIQUE REFERENCES recipes(code) ON DELETE SET NULL,
     portion_qty NUMERIC(18,3) NOT NULL CHECK (portion_qty > 0),
     portion_unit_id VARCHAR(50) NOT NULL REFERENCES units(id),
-    selling_price NUMERIC(18,2) NOT NULL DEFAULT 0,
-    active BOOLEAN NOT NULL DEFAULT TRUE
+    selling_price NUMERIC(18,2) NOT NULL DEFAULT 0 CHECK (selling_price >= 0),
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    CHECK (recipe_code IS NULL OR menu_code = recipe_code)
 );
 
 CREATE TABLE IF NOT EXISTS menu_price_history (
     id VARCHAR(50) PRIMARY KEY,
-    menu_item_id VARCHAR(50) NOT NULL REFERENCES menu_items(id) ON DELETE CASCADE,
+    menu_code VARCHAR(50) NOT NULL REFERENCES menu_master(menu_code) ON DELETE CASCADE,
     price NUMERIC(18,2) NOT NULL CHECK (price >= 0),
     changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_menu_master_name_ci ON menu_master (LOWER(TRIM(menu_name)));
 
 CREATE INDEX IF NOT EXISTS idx_items_category ON items(category);
 CREATE INDEX IF NOT EXISTS idx_purchases_item_id ON purchases(item_id, purchase_date);
 CREATE INDEX IF NOT EXISTS idx_recipe_batches_recipe_id ON recipe_batches(recipe_id, made_at DESC);
 CREATE INDEX IF NOT EXISTS idx_recipe_lines_recipe_id ON recipe_lines(recipe_id);
-CREATE INDEX IF NOT EXISTS idx_menu_items_recipe_id ON menu_items(recipe_id);
-CREATE INDEX IF NOT EXISTS idx_menu_price_history_menu_item_id ON menu_price_history(menu_item_id, changed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_menu_price_history_menu_code ON menu_price_history(menu_code, changed_at DESC);
 
 -- Sample seed values closely matching your application data.
 INSERT INTO users (id, name, username, password, role)
@@ -170,15 +169,15 @@ VALUES
     ('ln-idli-1', 'rcp-idli', 'recipe', NULL, 'rcp-batter', 1, 'u-kg')
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO menu_items (id, code, name, group_name, recipe_id, portion_qty, portion_unit_id, selling_price, active)
+INSERT INTO menu_master (menu_code, menu_name, recipe_code, portion_qty, portion_unit_id, selling_price, active)
 VALUES
-    ('menu-plate', 'MENU-01', 'Idli sambar chutney', 'South tiffin', 'rcp-idli', 1, 'u-plate', 80, TRUE)
-ON CONFLICT (id) DO NOTHING;
+    ('RC-001', 'Steamed idli', 'RC-001', 1, 'u-plate', 80, TRUE)
+ON CONFLICT (menu_code) DO NOTHING;
 
-INSERT INTO menu_price_history (id, menu_item_id, price, changed_at)
+INSERT INTO menu_price_history (id, menu_code, price, changed_at)
 VALUES
-    ('mh-1', 'menu-plate', 70, '2026-10-10T10:00:00+05:30'),
-    ('mh-2', 'menu-plate', 80, '2026-10-20T10:00:00+05:30')
+    ('mh-1', 'RC-001', 70, '2026-10-10T10:00:00+05:30'),
+    ('mh-2', 'RC-001', 80, '2026-10-20T10:00:00+05:30')
 ON CONFLICT (id) DO NOTHING;
 
 -- -----------------------------------------------------------------------------

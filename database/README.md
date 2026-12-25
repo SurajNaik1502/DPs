@@ -46,7 +46,7 @@ SELECT * FROM purchases;
 SELECT * FROM recipes;
 SELECT * FROM recipe_batches;
 SELECT * FROM recipe_lines;
-SELECT * FROM menu_items;
+SELECT * FROM menu_master;
 SELECT * FROM menu_price_history;
 ```
 
@@ -86,15 +86,15 @@ VALUES
 ```
 
 ```sql
-INSERT INTO menu_items (id, code, name, group_name, recipe_id, portion_qty, portion_unit_id, selling_price, active)
+INSERT INTO menu_master (menu_code, menu_name, recipe_code, portion_qty, portion_unit_id, selling_price, active)
 VALUES
-  ('menu-sambar', 'MENU-03', 'Sambar bowl', 'South tiffin', 'rcp-sambar', 1, 'u-plate', 60, TRUE);
+  ('RC-003', 'Sambar bowl', 'RC-003', 1, 'u-plate', 60, TRUE);
 ```
 
 ```sql
-INSERT INTO menu_price_history (id, menu_item_id, price, changed_at)
+INSERT INTO menu_price_history (id, menu_code, price, changed_at)
 VALUES
-  ('mh-3', 'menu-sambar', 60, NOW());
+  ('mh-3', 'RC-003', 60, NOW());
 ```
 
 ## 3) Update data
@@ -106,22 +106,22 @@ WHERE id = 'itm-tomato';
 ```
 
 ```sql
-UPDATE menu_items
+UPDATE menu_master
 SET selling_price = 75
-WHERE id = 'menu-sambar';
+WHERE menu_code = 'RC-003';
 ```
 
 ```sql
-INSERT INTO menu_price_history (id, menu_item_id, price, changed_at)
+INSERT INTO menu_price_history (id, menu_code, price, changed_at)
 VALUES
-  ('mh-4', 'menu-sambar', 75, NOW());
+  ('mh-4', 'RC-003', 75, NOW());
 ```
 
 ## 4) Delete data
 
 ```sql
 DELETE FROM menu_price_history WHERE id = 'mh-4';
-DELETE FROM menu_items WHERE id = 'menu-sambar';
+DELETE FROM menu_master WHERE menu_code = 'RC-003';
 ```
 
 ## 5) View relationships
@@ -135,10 +135,10 @@ ORDER BY r.name, rb.made_at DESC;
 ```
 
 ```sql
-SELECT m.id, m.name, m.selling_price, h.price, h.changed_at
-FROM menu_items m
-LEFT JOIN menu_price_history h ON h.menu_item_id = m.id
-ORDER BY m.name, h.changed_at DESC;
+SELECT m.menu_code, m.menu_name, m.selling_price, h.price, h.changed_at
+FROM menu_master m
+LEFT JOIN menu_price_history h ON h.menu_code = m.menu_code
+ORDER BY m.menu_name, h.changed_at DESC;
 ```
 
 ## 6) Useful checks
@@ -152,5 +152,5 @@ ORDER BY table_name;
 
 ```sql
 SELECT * FROM recipes WHERE kind = 'sub';
-SELECT * FROM menu_items WHERE active = TRUE;
+SELECT * FROM menu_master WHERE active = TRUE;
 ```

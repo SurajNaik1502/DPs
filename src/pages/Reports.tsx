@@ -18,7 +18,7 @@ export function Reports() {
     state.items.find((i) => i.code === "IRM-001")?.id ?? state.items[0].id,
   );
   const [recipeId, setRecipeId] = useState(
-    state.recipes.find((r) => r.code === "MN-001")?.id ?? state.recipes[0].id,
+    state.recipes.find((r) => r.code === "RC-002")?.id ?? state.recipes[0].id,
   );
 
   const batches = useMemo(

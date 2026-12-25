@@ -1,14 +1,14 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { Modal } from "../components/Modal";
 import { fmtMoney } from "../lib/units";
-import { uid, useStore } from "../store/db";
+import { deleteMenuFromDb, saveMenuToDb, useStore } from "../store/db";
 import type { MenuItem } from "../types";
 
 const empty = (): MenuItem => ({
   id: "",
   code: "",
   name: "",
-  group: "South tiffin",
   recipeId: "",
   portionQty: 1,
   portionUnitId: "u-plate",
@@ -18,7 +18,8 @@ const empty = (): MenuItem => ({
 });
 
 export function Menu() {
-  const { state, save, user } = useStore();
+  const { state, refreshFromDb, user } = useStore();
+  const navigate = useNavigate();
   const [q, setQ] = useState("");
   const [edit, setEdit] = useState<MenuItem | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -29,50 +30,70 @@ export function Menu() {
       state.menu.filter(
         (m) =>
           m.name.toLowerCase().includes(q.toLowerCase()) ||
-          m.code.toLowerCase().includes(q.toLowerCase()) ||
-          m.group.toLowerCase().includes(q.toLowerCase()),
+          m.code.toLowerCase().includes(q.toLowerCase()),
       ),
     [state.menu, q],
   );
 
-  const persist = (menu: MenuItem) => {
-    const normalized = {
-      ...menu,
-      code: menu.code || `M-${state.menu.length + 1}`,
-      priceHistory: menu.priceHistory ?? [],
-    };
+  const persist = async (menu: MenuItem) => {
+    const name = menu.name.trim();
+    if (!name) {
+      window.alert("Menu name is required.");
+      return;
+    }
 
-    const next = normalized.id
-      ? state.menu.map((x) => (x.id === normalized.id ? normalized : x))
-      : [...state.menu, { ...normalized, id: uid("m") }];
+    const duplicateName = state.menu.find(
+      (candidate) =>
+        candidate.id !== menu.id &&
+        candidate.name.trim().toLowerCase() === name.toLowerCase(),
+    );
+    if (duplicateName) {
+      window.alert(`A menu item named "${name}" already exists.`);
+      return;
+    }
 
-    save({ ...state, menu: next });
-    setEdit(null);
-  };
-
-  const handleDelete = (id: string) => {
-    if (!window.confirm("Delete this menu?")) return;
-    save({ ...state, menu: state.menu.filter((menu) => menu.id !== id) });
-  };
-
-  const applyPrice = (menuId: string, price: number) => {
-    const nextMenu = state.menu.map((menu) => {
-      if (menu.id !== menuId) return menu;
-      const history = [
-        ...(menu.priceHistory ?? []),
-        {
-          id: uid("mh"),
-          price,
-          changedAt: new Date().toISOString(),
-        },
-      ];
-      return {
+    try {
+      await saveMenuToDb({
         ...menu,
-        sellingPrice: price,
-        priceHistory: history,
-      };
-    });
-    save({ ...state, menu: nextMenu });
+        name,
+        code: menu.id ? menu.code : "",
+        recipeId: "",
+      });
+      await refreshFromDb();
+      setEdit(null);
+    } catch (error) {
+      window.alert(
+        error instanceof Error ? error.message : "Failed to save menu item",
+      );
+    }
+  };
+
+  const handleDelete = async (code: string) => {
+    if (!window.confirm("Delete this menu?")) return;
+    try {
+      await deleteMenuFromDb(code);
+      if (selectedId === code) setSelectedId(null);
+      await refreshFromDb();
+    } catch (error) {
+      window.alert(
+        error instanceof Error ? error.message : "Failed to delete menu item",
+      );
+    }
+  };
+
+  const applyPrice = async (menu: MenuItem, price: number) => {
+    if (!Number.isFinite(price) || price < 0) {
+      window.alert("Selling price must be zero or greater.");
+      return;
+    }
+    try {
+      await saveMenuToDb({ ...menu, sellingPrice: price });
+      await refreshFromDb();
+    } catch (error) {
+      window.alert(
+        error instanceof Error ? error.message : "Failed to update price",
+      );
+    }
   };
 
   return (
@@ -85,7 +106,17 @@ export function Menu() {
           </p>
         </div>
         {user?.role !== "kitchen" && (
-          <button className="btn" onClick={() => setEdit(empty())}>
+          <button
+            className="btn"
+            onClick={() =>
+              setEdit({
+                ...empty(),
+                portionUnitId:
+                  state.units.find((unit) => unit.code === "PLT")?.id ??
+                  "u-plate",
+              })
+            }
+          >
             New menu item
           </button>
         )}
@@ -95,7 +126,7 @@ export function Menu() {
         <div className="card">
           <div className="toolbar">
             <input
-              placeholder="Search menu or group"
+              placeholder="Search menu or code"
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
@@ -106,8 +137,7 @@ export function Menu() {
               <tr>
                 <th>Code</th>
                 <th>Menu</th>
-                <th>Group</th>
-                <th>Recipe</th>
+                <th>Status</th>
                 <th>Latest price</th>
                 <th></th>
               </tr>
@@ -121,9 +151,8 @@ export function Menu() {
                     : null;
 
                 return (
-                  <>
+                  <Fragment key={menu.id}>
                     <tr
-                      key={menu.id}
                       onClick={() =>
                         setSelectedId((prev) =>
                           prev === menu.id ? null : menu.id,
@@ -133,10 +162,10 @@ export function Menu() {
                     >
                       <td>{menu.code}</td>
                       <td>{menu.name}</td>
-                      <td>{menu.group}</td>
                       <td>
-                        {state.recipes.find((r) => r.id === menu.recipeId)
-                          ?.name ?? "—"}
+                        {menu.recipeId
+                          ? "Recipe generated"
+                          : "Awaiting menu recipe"}
                       </td>
                       <td className="num">
                         {latestPrice
@@ -151,6 +180,20 @@ export function Menu() {
                           >
                             Edit
                           </button>
+                          <button
+                            className="btn ghost small"
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              navigate("/menu-recipes", {
+                                state: { menuMasterId: menu.id },
+                              });
+                            }}
+                          >
+                            {menu.recipeId
+                              ? "Edit menu recipe"
+                              : "Create menu recipe"}
+                          </button>
                           <span className="caret">
                             {isExpanded ? "▾" : "▸"}
                           </span>
@@ -160,7 +203,7 @@ export function Menu() {
                               type="button"
                               title="Delete menu"
                               aria-label="Delete menu"
-                              onClick={() => handleDelete(menu.id)}
+                              onClick={() => handleDelete(menu.code)}
                             >
                               🗑
                             </button>
@@ -170,15 +213,15 @@ export function Menu() {
                     </tr>
                     {isExpanded && (
                       <tr className="recipe-detail-row">
-                        <td colSpan={6}>
+                        <td colSpan={5}>
                           <div className="recipe-detail-panel">
                             <div className="recipe-detail-header">
                               <div>
                                 <strong>{menu.name}</strong>
                                 <div className="muted">
-                                  {state.recipes.find(
-                                    (r) => r.id === menu.recipeId,
-                                  )?.name ?? "No recipe"}
+                                  {menu.recipeId
+                                    ? `Menu recipe: ${menu.recipeId}`
+                                    : "Menu recipe not generated"}
                                 </div>
                               </div>
                               <div className="num">
@@ -204,7 +247,7 @@ export function Menu() {
                                         (e.target as HTMLInputElement).value,
                                       );
                                       if (!Number.isNaN(val))
-                                        applyPrice(menu.id, val);
+                                        applyPrice(menu, val);
                                     }
                                   }}
                                 />
@@ -219,7 +262,7 @@ export function Menu() {
                                       input?.value ?? menu.sellingPrice,
                                     );
                                     if (!Number.isNaN(val))
-                                      applyPrice(menu.id, val);
+                                      applyPrice(menu, val);
                                   }}
                                 >
                                   Save price
@@ -257,7 +300,7 @@ export function Menu() {
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 );
               })}
             </tbody>
@@ -290,7 +333,7 @@ export function Menu() {
                         const val = Number(
                           (e.target as HTMLInputElement).value,
                         );
-                        if (!Number.isNaN(val)) applyPrice(selected.id, val);
+                        if (!Number.isNaN(val)) applyPrice(selected, val);
                       }
                     }}
                   />
@@ -302,7 +345,7 @@ export function Menu() {
                           "input",
                         ) as HTMLInputElement | null;
                       const val = Number(input?.value ?? selected.sellingPrice);
-                      if (!Number.isNaN(val)) applyPrice(selected.id, val);
+                      if (!Number.isNaN(val)) applyPrice(selected, val);
                     }}
                   >
                     Save price
@@ -347,7 +390,8 @@ export function Menu() {
               <label>Code</label>
               <input
                 value={edit.code}
-                onChange={(e) => setEdit({ ...edit, code: e.target.value })}
+                placeholder={edit.id ? "" : "Generated automatically"}
+                readOnly
               />
             </div>
             <div>
@@ -356,27 +400,6 @@ export function Menu() {
                 value={edit.name}
                 onChange={(e) => setEdit({ ...edit, name: e.target.value })}
               />
-            </div>
-            <div>
-              <label>Group</label>
-              <input
-                value={edit.group}
-                onChange={(e) => setEdit({ ...edit, group: e.target.value })}
-              />
-            </div>
-            <div>
-              <label>Recipe</label>
-              <select
-                value={edit.recipeId}
-                onChange={(e) => setEdit({ ...edit, recipeId: e.target.value })}
-              >
-                <option value="">Choose recipe</option>
-                {state.recipes.map((recipe) => (
-                  <option key={recipe.id} value={recipe.id}>
-                    {recipe.name}
-                  </option>
-                ))}
-              </select>
             </div>
             <div>
               <label>Portion qty</label>
@@ -429,19 +452,7 @@ export function Menu() {
             <button
               className="btn"
               onClick={() => {
-                const normalized = {
-                  ...edit,
-                  priceHistory: edit.id
-                    ? (edit.priceHistory ?? [])
-                    : [
-                        {
-                          id: uid("mh"),
-                          price: edit.sellingPrice,
-                          changedAt: new Date().toISOString(),
-                        },
-                      ],
-                };
-                persist(normalized);
+                void persist(edit);
               }}
             >
               Save menu

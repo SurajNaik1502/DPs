@@ -3,7 +3,12 @@ import * as XLSX from "xlsx";
 import { Modal } from "../components/Modal";
 import { latestPurchaseRate } from "../lib/costing";
 import { fmtMoney, unitCode } from "../lib/units";
-import { importItemsToDb, saveItemToDb, uid, useStore } from "../store/db";
+import {
+  deleteItemFromDb,
+  importItemsToDb,
+  saveItemToDb,
+  useStore,
+} from "../store/db";
 import type { Item, ItemKind } from "../types";
 
 const empty = (): Item => ({
@@ -60,10 +65,30 @@ export function Items() {
     try {
       setSaving(true);
 
+      const itemName = item.name.trim();
+      if (!itemName) {
+        alert("Item name is required.");
+        return;
+      }
+
+      if (!item.id) {
+        const duplicate = state.items.find(
+          (existing) =>
+            existing.name.trim().toLowerCase() === itemName.toLowerCase(),
+        );
+        if (duplicate) {
+          alert(
+            `Duplicate item name: "${duplicate.name}" already exists (${duplicate.code}).`,
+          );
+          return;
+        }
+      }
+
       const payload = {
         ...item,
-        id: item.id || uid("i"),
-        code: item.code || `IRM-${state.items.length + 1}`,
+        id: item.id || undefined,
+        name: itemName,
+        code: item.id ? item.code : item.code.trim(),
         minStock: Number(item.minStock ?? 0),
       };
 
@@ -245,6 +270,25 @@ export function Items() {
     return "General";
   };
 
+  const confirmDelete = (item: Item) => {
+    const confirmed = window.confirm(
+      `Are you sure you want to delete the item "${item.name}" (${item.code})? This action cannot be undone.`,
+    );
+    if (confirmed) deleteItem(item);
+  };
+
+  const deleteItem = async (item: Item) => {
+    try {
+      setSaving(true);
+      await deleteItemFromDb(item.code);
+      await refreshFromDb();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Failed to delete item");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div>
       <div className="page-head">
@@ -318,12 +362,26 @@ export function Items() {
                   {fmtMoney(latestPurchaseRate(state, item.id) ?? 0)}
                 </td>
                 <td>
-                  <button
-                    className="btn ghost small"
-                    onClick={() => setEdit(item)}
-                  >
-                    Edit
-                  </button>
+                  <div className="row-actions">
+                    <button
+                      className="btn ghost small"
+                      onClick={() => setEdit(item)}
+                    >
+                      Edit
+                    </button>
+                    {user?.role !== "kitchen" && (
+                      <button
+                        className="icon-btn"
+                        type="button"
+                        title={`Delete ${item.name}`}
+                        aria-label={`Delete ${item.name}`}
+                        onClick={() => confirmDelete(item)}
+                        disabled={saving}
+                      >
+                        🗑
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}

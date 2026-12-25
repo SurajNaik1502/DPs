@@ -1,4 +1,5 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import * as XLSX from "xlsx";
 import { Modal } from "../components/Modal";
 import { importRecipesToDb, saveRecipeToDb, uid, useStore } from "../store/db";
@@ -10,12 +11,13 @@ function blankLine(): RecipeLine {
   return { id: uid("ln"), source: "item", refId: "", qty: 0, unitId: "u-g" };
 }
 
-function blankRecipe(): Recipe {
+function blankRecipe(kind: RecipeKind = "sub"): Recipe {
   return {
     id: "",
     code: "",
     name: "",
-    kind: "sub",
+    kind,
+    menuMasterId: kind === "menu" ? "" : undefined,
     yieldQty: 1,
     yieldUnitId: "u-kg",
     notes: "",
@@ -25,7 +27,9 @@ function blankRecipe(): Recipe {
 
 export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
   const { state, refreshFromDb } = useStore();
-  const [kindFilter, setKindFilter] = useState<"all" | RecipeKind>(kind);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [searchQuery, setSearchQuery] = useState("");
   const [edit, setEdit] = useState<Recipe | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(
     state.recipes.find(
@@ -45,15 +49,61 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
     }>
   >([]);
 
+  useEffect(() => {
+    const menuMasterId = (location.state as { menuMasterId?: string } | null)
+      ?.menuMasterId;
+    if (kind !== "menu" || !menuMasterId) return;
+
+    const master = state.menu.find((item) => item.id === menuMasterId);
+    if (!master) return;
+
+    const existingRecipe = state.recipes.find(
+      (recipe) => recipe.kind === "menu" && recipe.code === master.recipeId,
+    );
+    setEdit(
+      existingRecipe
+        ? { ...structuredClone(existingRecipe), menuMasterId: master.id }
+        : {
+            ...blankRecipe("menu"),
+            menuMasterId: master.id,
+            code: master.code,
+            name: master.name,
+          },
+    );
+    navigate(location.pathname, { replace: true, state: null });
+  }, [
+    kind,
+    location.pathname,
+    location.state,
+    navigate,
+    state.menu,
+    state.recipes,
+  ]);
+
   const rows = useMemo(
     () =>
       state.recipes.filter(
-        (r) => kindFilter === "all" || r.kind === kindFilter,
+        (r) =>
+          r.kind === kind &&
+          `${r.code} ${r.name}`
+            .toLocaleLowerCase()
+            .includes(searchQuery.trim().toLocaleLowerCase()),
       ),
-    [state.recipes, kindFilter],
+    [state.recipes, kind, searchQuery],
   );
 
   const persist = async (recipe: Recipe) => {
+    if (recipe.kind === "menu") {
+      const menuMaster = state.menu.find(
+        (item) => item.id === recipe.menuMasterId,
+      );
+      if (!menuMaster) {
+        window.alert("Select a menu master before saving the menu recipe.");
+        return;
+      }
+      recipe = { ...recipe, code: menuMaster.code, name: menuMaster.name };
+    }
+
     const cleaned = {
       ...recipe,
       lines: recipe.lines.filter((l) => l.refId && l.qty > 0),
@@ -262,6 +312,16 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
   };
 
   const isComponent = kind === "sub";
+  const matchingComponent =
+    edit !== null &&
+    !edit.id &&
+    edit.kind === "sub" &&
+    state.recipes.some(
+      (recipe) =>
+        recipe.kind === "sub" &&
+        recipe.name.trim().toLocaleLowerCase() ===
+          edit.name.trim().toLocaleLowerCase(),
+    );
 
   return (
     <div>
@@ -274,7 +334,7 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
               : "Menu recipe modules that convert component recipes into plated outputs."}
           </p>
         </div>
-        <button className="btn" onClick={() => setEdit(blankRecipe())}>
+        <button className="btn" onClick={() => setEdit(blankRecipe(kind))}>
           New {isComponent ? "component recipe" : "menu recipe"}
         </button>
       </div>
@@ -292,26 +352,20 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
             Import Excel
           </button>
         )}
-        <button className="btn" onClick={() => setEdit(blankRecipe())}>
+        <button className="btn" onClick={() => setEdit(blankRecipe(kind))}>
           New {isComponent ? "component recipe" : "menu recipe"}
         </button>
       </div>
-      <div className="tabs">
-        {(["all", kind] as const).map((k) => (
-          <button
-            key={k}
-            className={kindFilter === k ? "on" : ""}
-            onClick={() => setKindFilter(k === "all" ? "all" : k)}
-          >
-            {k === "all"
-              ? "All"
-              : isComponent
-                ? "Component recipes"
-                : "Menu recipes"}
-          </button>
-        ))}
-      </div>
       <div className="card">
+        <div className="toolbar">
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            placeholder={`Search ${isComponent ? "component" : "menu"} recipes by code or name`}
+            aria-label={`Search ${isComponent ? "component" : "menu"} recipes by code or name`}
+          />
+        </div>
         <table>
           <thead>
             <tr>
@@ -397,7 +451,12 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                           className="btn ghost small"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setEdit(structuredClone(r));
+                            setEdit({
+                              ...structuredClone(r),
+                              menuMasterId:
+                                r.menuMasterId ??
+                                (r.kind === "menu" ? r.code : undefined),
+                            });
                           }}
                         >
                           Edit
@@ -530,17 +589,68 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
             })}
           </tbody>
         </table>
+        {rows.length === 0 && (
+          <p className="muted" style={{ padding: "12px 0" }}>
+            {searchQuery.trim()
+              ? "No recipes match your search."
+              : "No recipes to display."}
+          </p>
+        )}
       </div>
       {edit && (
         <Modal
-          title={edit.id ? "Edit recipe" : "New recipe"}
+          title={
+            edit.id
+              ? "Edit recipe"
+              : matchingComponent
+                ? "New batch for component recipe"
+                : "New recipe"
+          }
           onClose={() => setEdit(null)}
         >
+          {matchingComponent && (
+            <p className="muted">
+              This name already exists. Saving will add a new batch to that
+              component recipe.
+            </p>
+          )}
           <div className="form-grid">
+            {edit.kind === "menu" && (
+              <div>
+                <label>Menu master (ID)</label>
+                <select
+                  value={edit.menuMasterId ?? ""}
+                  disabled={Boolean(edit.id)}
+                  onChange={(e) => {
+                    const menu = state.menu.find(
+                      (item) => item.id === e.target.value,
+                    );
+                    setEdit({
+                      ...edit,
+                      menuMasterId: e.target.value,
+                      code: menu?.code ?? "",
+                      name: edit.name || menu?.name || "",
+                    });
+                  }}
+                >
+                  <option value="">Select menu master</option>
+                  {state.menu
+                    .filter(
+                      (item) => !item.recipeId || item.recipeId === edit.code,
+                    )
+                    .map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.code} — {item.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
             <div>
               <label>Code</label>
               <input
                 value={edit.code}
+                readOnly={edit.kind === "menu"}
                 onChange={(e) => setEdit({ ...edit, code: e.target.value })}
               />
             </div>
@@ -548,6 +658,7 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
               <label>Name</label>
               <input
                 value={edit.name}
+                readOnly={edit.kind === "menu"}
                 onChange={(e) => setEdit({ ...edit, name: e.target.value })}
               />
             </div>
@@ -555,6 +666,7 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
               <label>Kind</label>
               <select
                 value={edit.kind}
+                disabled
                 onChange={(e) =>
                   setEdit({ ...edit, kind: e.target.value as RecipeKind })
                 }
@@ -683,7 +795,7 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
               Cancel
             </button>
             <button className="btn" onClick={() => persist(edit)}>
-              Save recipe
+              {matchingComponent ? "Save new batch" : "Save recipe"}
             </button>
           </div>
         </Modal>

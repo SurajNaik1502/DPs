@@ -9,13 +9,17 @@ const port = 3001;
 app.use(cors());
 app.use(express.json());
 
-const pool = new Pool({
-    host: 'localhost',
-    port: 5432,
-    user: 'postgres',
-    password: '',
-    database: 'dps_recipe',
-});
+const pool = new Pool(
+    process.env.DATABASE_URL
+        ? { connectionString: process.env.DATABASE_URL }
+        : {
+            host: 'localhost',
+            port: 5432,
+            user: 'postgres',
+            password: '',
+            database: 'dps_recipe',
+        },
+);
 
 const normalizeUnitCode = (unit) => {
     const value = String(unit || 'KG').trim().toUpperCase();
@@ -23,7 +27,7 @@ const normalizeUnitCode = (unit) => {
         'U-KG': 'KG', KG: 'KG', 'U-G': 'G', G: 'G',
         'U-L': 'LTR', L: 'LTR', LTR: 'LTR', 'U-ML': 'ML', ML: 'ML',
         'U-PCS': 'PCS', PCS: 'PCS', 'U-BUNCH': 'BNCH', BNCH: 'BNCH',
-        'U-PLT': 'PLT', PLT: 'PLT',
+        'U-PLT': 'PLT', 'U-PLATE': 'PLT', PLT: 'PLT',
     }[value] || value;
 };
 
@@ -63,13 +67,150 @@ app.get('/api/health', async (_req, res) => {
 
 app.get('/api/units', async (_req, res) => {
     try {
+        await pool.query(`ALTER TABLE units ADD COLUMN IF NOT EXISTS kind VARCHAR(20)`);
+        await pool.query(`
+            UPDATE units SET kind = CASE
+                WHEN UPPER(code) IN ('KG', 'G') THEN 'weight'
+                WHEN UPPER(code) IN ('LTR', 'L', 'ML') THEN 'volume'
+                ELSE 'count'
+            END
+            WHERE kind IS NULL
+        `);
         const result = await pool.query(`
-      SELECT code AS id, code, name, kind, is_base AS "isBase"
-      FROM units ORDER BY code
-    `);
+            SELECT code AS id, code, name, kind, is_base AS "isBase"
+            FROM units ORDER BY code
+        `);
         res.json(result.rows);
     } catch (error) {
         res.status(500).json({ error: error.message });
+    }
+});
+
+const generateNextUnitCode = async (client) => {
+    const result = await client.query(`
+        SELECT code FROM units
+        WHERE code ~ '^U-[0-9]+$'
+        ORDER BY CAST(SUBSTRING(code FROM '([0-9]+)$') AS INTEGER) DESC
+        LIMIT 1
+    `);
+    const current = result.rows[0]
+        ? Number(result.rows[0].code.replace(/[^0-9]/g, ''))
+        : 0;
+    return `U-${String(current + 1).padStart(3, '0')}`;
+};
+
+app.post('/api/units', async (req, res) => {
+    try {
+        const unit = req.body;
+        const name = String(unit.name || '').trim();
+        if (!name) return res.status(400).json({ error: 'Unit name is required' });
+
+        const nameMatch = await pool.query(`
+            SELECT code FROM units WHERE LOWER(TRIM(name))=LOWER(TRIM($1)) LIMIT 1
+        `, [name]);
+        if (nameMatch.rows.length > 0) {
+            return res.status(409).json({
+                error: `Duplicate unit name: "${name}" already exists (${nameMatch.rows[0].code}).`,
+            });
+        }
+
+        let code = String(unit.code || '').trim().toUpperCase();
+        if (code) {
+            const codeMatch = await pool.query(`
+                SELECT code FROM units WHERE LOWER(TRIM(code))=LOWER(TRIM($1)) LIMIT 1
+            `, [code]);
+            if (codeMatch.rows.length > 0) {
+                return res.status(409).json({
+                    error: `Duplicate unit code: "${code}" already exists.`,
+                });
+            }
+        } else {
+            code = await generateNextUnitCode(pool);
+        }
+
+        await pool.query(`ALTER TABLE units ADD COLUMN IF NOT EXISTS kind VARCHAR(20)`);
+        const kind = ['weight', 'volume', 'count'].includes(unit.kind) ? unit.kind : 'count';
+        await pool.query(`
+            INSERT INTO units (code, name, kind, is_base)
+            VALUES ($1,$2,$3,$4)
+            ON CONFLICT (code) DO NOTHING
+        `, [code, name, kind, unit.isBase === true]);
+
+        res.status(201).json({ id: code, code, name, kind, isBase: unit.isBase === true });
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+});
+
+app.put('/api/units/:code', async (req, res) => {
+    try {
+        const existingCode = req.params.code;
+        const name = String(req.body.name || '').trim();
+        const code = String(req.body.code || existingCode).trim().toUpperCase();
+        if (!name) return res.status(400).json({ error: 'Unit name is required' });
+
+        const duplicateName = await pool.query(`
+            SELECT code FROM units
+            WHERE LOWER(TRIM(name))=LOWER(TRIM($1))
+              AND LOWER(TRIM(code))<>LOWER(TRIM($2))
+            LIMIT 1
+        `, [name, existingCode]);
+        if (duplicateName.rows.length > 0) {
+            return res.status(409).json({
+                error: `Duplicate unit name: "${name}" already exists (${duplicateName.rows[0].code}).`,
+            });
+        }
+
+        if (code !== existingCode) {
+            const duplicateCode = await pool.query(`
+                SELECT code FROM units WHERE LOWER(TRIM(code))=LOWER(TRIM($1)) LIMIT 1
+            `, [code]);
+            if (duplicateCode.rows.length > 0) {
+                return res.status(409).json({ error: `Duplicate unit code: "${code}" already exists.` });
+            }
+        }
+
+        const kind = ['weight', 'volume', 'count'].includes(req.body.kind) ? req.body.kind : 'count';
+        const result = await pool.query(`
+            UPDATE units SET name=$1, kind=$2, is_base=$3
+            WHERE code=$4
+            RETURNING code AS id, code, name, kind, is_base AS "isBase"
+        `, [name, kind, req.body.isBase === true, code]);
+        if (result.rows.length === 0) return res.status(404).json({ error: 'Unit not found' });
+        res.json(result.rows[0]);
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+});
+
+app.delete('/api/units/:code', async (req, res) => {
+    try {
+        const code = req.params.code;
+        const [items, purchases, batches, recipeLines, conversions] = await Promise.all([
+            pool.query('SELECT 1 FROM item_master WHERE base_unit=$1 LIMIT 1', [code]),
+            pool.query('SELECT 1 FROM purchase WHERE unit_code=$1 LIMIT 1', [code]),
+            pool.query('SELECT 1 FROM batch_preparation_items WHERE unit_code=$1 LIMIT 1', [code]),
+            pool.query('SELECT 1 FROM recipe_lines WHERE unit_code=$1 LIMIT 1', [code]),
+            pool.query('SELECT 1 FROM unit_conversion WHERE from_unit_code=$1 OR to_unit_code=$1 LIMIT 1', [code]),
+        ]);
+
+        const usages = [];
+        if (items.rows.length) usages.push('items');
+        if (purchases.rows.length) usages.push('purchases');
+        if (batches.rows.length) usages.push('batches');
+        if (recipeLines.rows.length) usages.push('recipes');
+        if (conversions.rows.length) usages.push('unit conversions');
+        if (usages.length > 0) {
+            return res.status(409).json({
+                error: `Cannot delete unit ${code}: it is used by ${usages.join(', ')}.`,
+            });
+        }
+
+        const result = await pool.query('DELETE FROM units WHERE code=$1 RETURNING code', [code]);
+        if (result.rows.length === 0) return res.status(404).json({ error: 'Unit not found' });
+        res.json({ deleted: true, code });
+    } catch (error) {
+        res.status(400).json({ error: error.message });
     }
 });
 
@@ -99,29 +240,47 @@ app.get('/api/items', async (_req, res) => {
 app.post('/api/items', async (req, res) => {
     try {
         const item = req.body;
-        const name = item.name || item.itemDesc;
-        if (!name) throw new Error('Item description is required');
+        const name = String(item.name || item.itemDesc || '').trim();
+        if (!name) {
+            return res.status(400).json({ error: 'Item description is required' });
+        }
 
-        const existing = await pool.query(`
-            SELECT item_code AS code, is_active AS active
+        const existingName = await pool.query(`
+            SELECT item_code AS code
             FROM item_master
             WHERE LOWER(TRIM(item_desc)) = LOWER(TRIM($1))
             LIMIT 1
         `, [name]);
+        if (existingName.rows.length > 0) {
+            const code = existingName.rows[0].code;
+            return res.status(409).json({
+                error: `Duplicate item name: "${name}" already exists (${code}).`,
+            });
+        }
 
-        const code = item.code || item.itemCode || existing.rows[0]?.code || await generateNextItemCode(pool);
+        const requestedCode = String(item.code || item.itemCode || '').trim();
+        if (requestedCode) {
+            const existingCode = await pool.query(`
+                SELECT item_code AS code
+                FROM item_master
+                WHERE LOWER(TRIM(item_code)) = LOWER(TRIM($1))
+                LIMIT 1
+            `, [requestedCode]);
+            if (existingCode.rows.length > 0) {
+                return res.status(409).json({
+                    error: `Duplicate item code: "${requestedCode}" already exists.`,
+                });
+            }
+        }
+
+        const code = requestedCode || await generateNextItemCode(pool);
 
         const result = await pool.query(`
       INSERT INTO item_master (item_code, item_desc, category, base_unit, is_active)
       VALUES ($1, $2, $3, $4, $5)
-      ON CONFLICT (item_code) DO UPDATE SET
-        item_desc = EXCLUDED.item_desc,
-        category = EXCLUDED.category,
-        base_unit = EXCLUDED.base_unit,
-        is_active = EXCLUDED.is_active
       RETURNING item_code AS code, item_desc AS name, category,
                 base_unit AS "baseUnitId", is_active AS active
-    `, [code, name, item.category || inferItemCategory(name), 'KG', existing.rows[0]?.active ?? (item.active !== false)]);
+    `, [code, name, item.category || inferItemCategory(name), normalizeUnitCode(item.baseUnitId || item.baseUnit), item.active !== false]);
 
         res.status(201).json({
             id: result.rows[0].code,
@@ -142,13 +301,31 @@ app.post('/api/items', async (req, res) => {
 app.put('/api/items/:code', async (req, res) => {
     try {
         const item = req.body;
+        const name = String(item.name || item.itemDesc || '').trim();
+        if (!name) {
+            return res.status(400).json({ error: 'Item description is required' });
+        }
+
+        const duplicateName = await pool.query(`
+            SELECT item_code AS code
+            FROM item_master
+            WHERE LOWER(TRIM(item_desc)) = LOWER(TRIM($1))
+              AND LOWER(TRIM(item_code)) <> LOWER(TRIM($2))
+            LIMIT 1
+        `, [name, req.params.code]);
+        if (duplicateName.rows.length > 0) {
+            return res.status(409).json({
+                error: `Duplicate item name: "${name}" already exists (${duplicateName.rows[0].code}).`,
+            });
+        }
+
         const result = await pool.query(`
       UPDATE item_master SET
         item_desc = $2, category = $3, base_unit = $4, is_active = $5
       WHERE item_code = $1
       RETURNING item_code AS code, item_desc AS name, category,
                 base_unit AS "baseUnitId", is_active AS active
-    `, [req.params.code, item.name || item.itemDesc || '', item.category || 'General', normalizeUnitCode(item.baseUnitId || item.baseUnit), item.active !== false]);
+    `, [req.params.code, name, item.category || 'General', normalizeUnitCode(item.baseUnitId || item.baseUnit), item.active !== false]);
 
         if (result.rows.length === 0) return res.status(404).json({ error: 'Item not found' });
         res.json({ id: result.rows[0].code, code: result.rows[0].code, name: result.rows[0].name, kind: 'raw', category: result.rows[0].category, baseUnitId: result.rows[0].baseUnitId, purchaseUnitId: result.rows[0].baseUnitId, minStock: 0, active: result.rows[0].active });
@@ -159,9 +336,31 @@ app.put('/api/items/:code', async (req, res) => {
 
 app.delete('/api/items/:code', async (req, res) => {
     try {
-        const result = await pool.query('DELETE FROM item_master WHERE item_code = $1 RETURNING item_code', [req.params.code]);
-        if (result.rows.length === 0) return res.status(404).json({ error: 'Item not found' });
-        res.json({ deleted: true, code: req.params.code });
+        const code = req.params.code;
+        const [purchases, recipeLines, batchItems, conversions] = await Promise.all([
+            pool.query('SELECT 1 FROM purchase WHERE item_code=$1 LIMIT 1', [code]),
+            pool.query('SELECT 1 FROM recipe_lines WHERE item_code=$1 LIMIT 1', [code]),
+            pool.query('SELECT 1 FROM batch_preparation_items WHERE item_code=$1 LIMIT 1', [code]),
+            pool.query('SELECT 1 FROM unit_conversion WHERE item_code=$1 LIMIT 1', [code]),
+        ]);
+
+        const usages = [];
+        if (purchases.rows.length) usages.push('purchase records');
+        if (recipeLines.rows.length) usages.push('component recipes');
+        if (batchItems.rows.length) usages.push('preparation batches');
+        if (conversions.rows.length) usages.push('unit conversions');
+
+        if (usages.length > 0) {
+            return res.status(409).json({
+                error: `Cannot delete item ${code}: it is used by ${usages.join(', ')}.`,
+            });
+        }
+
+        const result = await pool.query('DELETE FROM item_master WHERE item_code=$1 RETURNING item_code', [code]);
+        if (result.rows.length === 0) {
+            return res.status(404).json({ error: 'Item not found' });
+        }
+        res.json({ deleted: true, code });
     } catch (error) {
         res.status(400).json({ error: error.message });
     }
@@ -357,6 +556,113 @@ app.get('/api/recipes', async (_req, res) => {
     }
 });
 
+app.post('/api/menu', async (req, res) => {
+    try {
+        const name = String(req.body.name || '').trim();
+        const portionQty = Number(req.body.portionQty);
+        const portionUnitCode = normalizeUnitCode(req.body.portionUnitId || 'PCS');
+        const sellingPrice = Number(req.body.sellingPrice ?? 0);
+
+        if (!name) return res.status(400).json({ error: 'Menu name is required' });
+        if (!(portionQty > 0)) return res.status(400).json({ error: 'Portion quantity must be greater than zero' });
+        if (sellingPrice < 0) return res.status(400).json({ error: 'Selling price cannot be negative' });
+
+        const duplicateName = await pool.query(`
+            SELECT menu_code AS code FROM menu_master
+            WHERE LOWER(TRIM(menu_name))=LOWER(TRIM($1)) LIMIT 1
+        `, [name]);
+        if (duplicateName.rows.length > 0) {
+            return res.status(409).json({ error: `Duplicate menu item: "${name}" already exists (${duplicateName.rows[0].code}).` });
+        }
+
+        const codeResult = await pool.query(`
+            SELECT menu_code FROM menu_master
+            WHERE menu_code ~ '^MNU-[0-9]+$'
+            ORDER BY CAST(SUBSTRING(menu_code FROM '([0-9]+)$') AS INTEGER) DESC
+            LIMIT 1
+        `);
+        const current = codeResult.rows[0]
+            ? Number(codeResult.rows[0].menu_code.replace(/[^0-9]/g, ''))
+            : 0;
+        const code = `MNU-${String(current + 1).padStart(3, '0')}`;
+
+        const result = await pool.query(`
+            INSERT INTO menu_master (
+                menu_code, menu_name, recipe_code, portion_qty,
+                portion_unit_code, selling_price, is_active
+            ) VALUES ($1,$2,NULL,$3,$4,$5,$6)
+            RETURNING menu_code AS id, menu_code AS code, menu_name AS name,
+                recipe_code AS "recipeId", portion_qty AS "portionQty",
+                portion_unit_code AS "portionUnitId", selling_price AS "sellingPrice",
+                is_active AS active
+        `, [code, name, portionQty, portionUnitCode, sellingPrice, req.body.active !== false]);
+
+        if (sellingPrice > 0) {
+            await pool.query('INSERT INTO menu_price_history (menu_code, price) VALUES ($1,$2)', [code, sellingPrice]);
+        }
+        res.status(201).json({ ...result.rows[0], priceHistory: [] });
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+});
+
+app.put('/api/menu/:code', async (req, res) => {
+    try {
+        const code = req.params.code;
+        const name = String(req.body.name || '').trim();
+        const portionQty = Number(req.body.portionQty);
+        const portionUnitCode = normalizeUnitCode(req.body.portionUnitId || 'PCS');
+        const sellingPrice = Number(req.body.sellingPrice ?? 0);
+        if (!name) return res.status(400).json({ error: 'Menu name is required' });
+        if (!(portionQty > 0)) return res.status(400).json({ error: 'Portion quantity must be greater than zero' });
+        if (sellingPrice < 0) return res.status(400).json({ error: 'Selling price cannot be negative' });
+
+        const duplicateName = await pool.query(`
+            SELECT menu_code AS code FROM menu_master
+            WHERE LOWER(TRIM(menu_name))=LOWER(TRIM($1)) AND menu_code<>$2 LIMIT 1
+        `, [name, code]);
+        if (duplicateName.rows.length > 0) {
+            return res.status(409).json({ error: `Duplicate menu item: "${name}" already exists (${duplicateName.rows[0].code}).` });
+        }
+
+        const oldPriceResult = await pool.query('SELECT selling_price FROM menu_master WHERE menu_code=$1', [code]);
+        if (oldPriceResult.rows.length === 0) return res.status(404).json({ error: 'Menu item not found' });
+        const result = await pool.query(`
+            UPDATE menu_master SET menu_name=$1, portion_qty=$2, portion_unit_code=$3,
+                selling_price=$4, is_active=$5
+            WHERE menu_code=$6
+            RETURNING menu_code AS id, menu_code AS code, menu_name AS name,
+                recipe_code AS "recipeId", portion_qty AS "portionQty",
+                portion_unit_code AS "portionUnitId", selling_price AS "sellingPrice",
+                is_active AS active
+        `, [name, portionQty, portionUnitCode, sellingPrice, req.body.active !== false, code]);
+
+        if (Number(oldPriceResult.rows[0].selling_price) !== sellingPrice) {
+            await pool.query('INSERT INTO menu_price_history (menu_code, price) VALUES ($1,$2)', [code, sellingPrice]);
+        }
+        res.json(result.rows[0]);
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+});
+
+app.delete('/api/menu/:code', async (req, res) => {
+    try {
+        const linked = await pool.query('SELECT recipe_code FROM menu_master WHERE menu_code=$1 AND recipe_code IS NOT NULL', [req.params.code]);
+        if (linked.rows.length > 0) {
+            return res.status(409).json({ error: `Cannot delete ${req.params.code}: a menu recipe has been generated from it.` });
+        }
+        const result = await pool.query(
+            'DELETE FROM menu_master WHERE menu_code=$1 RETURNING menu_code',
+            [req.params.code],
+        );
+        if (result.rows.length === 0) return res.status(404).json({ error: 'Menu item not found' });
+        res.json({ deleted: true, code: req.params.code });
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+});
+
 app.post('/api/recipes', async (req, res) => {
     const client = await pool.connect();
     try {
@@ -364,7 +670,31 @@ app.post('/api/recipes', async (req, res) => {
         const name = String(r.name || r.recipeName || '').trim();
         if (!name) throw new Error('Recipe name is required');
 
-        let code = String(r.code || r.recipeCode || '').trim();
+        const recipeKind = r.kind || 'sub';
+        if (recipeKind === 'menu') {
+            const menuMasterId = String(r.menuMasterId || r.menuMasterCode || req.params.code).trim();
+            if (!menuMasterId) throw new Error('Select a menu master ID');
+            const masterResult = await pool.query(`SELECT menu_code, recipe_code FROM menu_master WHERE menu_code=$1`, [menuMasterId]);
+            if (masterResult.rows.length === 0) throw new Error('Selected menu master was not found');
+            if (masterResult.rows[0].recipe_code && masterResult.rows[0].recipe_code !== req.params.code) {
+                throw new Error(`Menu master ${menuMasterId} already has a menu recipe`);
+            }
+            r.code = menuMasterId;
+        }
+
+        await client.query('BEGIN');
+
+        const existingComponent = (r.kind || 'sub') === 'sub'
+            ? await client.query(`
+                SELECT recipe_code AS code FROM recipe
+                WHERE LOWER(TRIM(recipe_name)) = LOWER(TRIM($1))
+                  AND is_subrecipe = TRUE
+                ORDER BY recipe_code
+                LIMIT 1
+            `, [name])
+            : { rows: [] };
+        const existingCode = existingComponent.rows[0]?.code;
+        let code = existingCode || String(r.code || r.recipeCode || '').trim();
         if (!code) {
             const prefix = r.kind === 'menu' ? 'RC' : 'RCP';
             const codeResult = await client.query(`
@@ -379,33 +709,71 @@ app.post('/api/recipes', async (req, res) => {
             code = `${prefix}-${String(current + 1).padStart(3, '0')}`;
         }
 
-        await client.query('BEGIN');
-        await client.query(`
-            INSERT INTO recipe (
-                recipe_code, recipe_name, is_subrecipe, is_menuitem,
-                remarks, is_active, yield_qty, yield_unit_code
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-            ON CONFLICT (recipe_code) DO UPDATE SET
-                recipe_name=EXCLUDED.recipe_name,
-                is_subrecipe=EXCLUDED.is_subrecipe,
-                is_menuitem=EXCLUDED.is_menuitem,
-                remarks=EXCLUDED.remarks,
-                is_active=EXCLUDED.is_active,
-                yield_qty=EXCLUDED.yield_qty,
-                yield_unit_code=EXCLUDED.yield_unit_code
-        `, [
-            code,
-            name,
-            (r.kind || 'sub') === 'sub',
-            (r.kind || 'sub') === 'menu',
-            r.notes || r.remarks || '',
-            r.isActive ?? true,
-            Number(r.yieldQty) > 0 ? Number(r.yieldQty) : 1,
-            normalizeUnitCode(r.yieldUnitId),
-        ]);
+        const yieldQty = Number(r.yieldQty);
+        if (existingCode && !(yieldQty > 0)) {
+            throw new Error('Batch yield must be greater than zero');
+        }
+
+        let batchKey = null;
+        if (existingCode) {
+            await client.query(`
+                UPDATE recipe SET yield_qty=$1, yield_unit_code=$2
+                WHERE recipe_code=$3
+            `, [yieldQty, normalizeUnitCode(r.yieldUnitId), code]);
+
+            const batchResult = await client.query(`
+                SELECT batch_preparation_key FROM batch_preparation
+                WHERE batch_preparation_key ~ '^BP-[0-9]+$'
+                ORDER BY CAST(SUBSTRING(batch_preparation_key FROM '([0-9]+)$') AS INTEGER) DESC
+                LIMIT 1
+            `);
+            const currentBatch = batchResult.rows[0]
+                ? Number(batchResult.rows[0].batch_preparation_key.replace(/[^0-9]/g, ''))
+                : 0;
+            batchKey = `BP-${String(currentBatch + 1).padStart(6, '0')}`;
+            await client.query(`
+                INSERT INTO batch_preparation (
+                    batch_preparation_key, recipe_code, prep_date, total_quantity_prepared
+                ) VALUES ($1,$2,$3,$4)
+            `, [batchKey, code, r.prepDate || new Date().toISOString().slice(0, 10), yieldQty]);
+        } else {
+            await client.query(`
+                INSERT INTO recipe (
+                    recipe_code, recipe_name, is_subrecipe, is_menuitem,
+                    remarks, is_active, yield_qty, yield_unit_code
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                ON CONFLICT (recipe_code) DO UPDATE SET
+                    recipe_name=EXCLUDED.recipe_name,
+                    is_subrecipe=EXCLUDED.is_subrecipe,
+                    is_menuitem=EXCLUDED.is_menuitem,
+                    remarks=EXCLUDED.remarks,
+                    is_active=EXCLUDED.is_active,
+                    yield_qty=EXCLUDED.yield_qty,
+                    yield_unit_code=EXCLUDED.yield_unit_code
+            `, [
+                code,
+                name,
+                (r.kind || 'sub') === 'sub',
+                (r.kind || 'sub') === 'menu',
+                r.notes || r.remarks || '',
+                r.isActive ?? true,
+                yieldQty > 0 ? yieldQty : 1,
+                normalizeUnitCode(r.yieldUnitId),
+            ]);
+
+            if (recipeKind === 'menu') {
+                await client.query(`
+                    UPDATE menu_master SET recipe_code=$1
+                    WHERE menu_code=$2
+                `, [code, r.menuMasterId || r.menuMasterCode || code]);
+            }
+        }
 
         await client.query('DELETE FROM recipe_lines WHERE recipe_code = $1', [code]);
         const lines = Array.isArray(r.lines) ? r.lines : [];
+        if (existingCode && !lines.some((line) => line.refId && Number(line.qty) > 0)) {
+            throw new Error('Add at least one valid ingredient or component line for this batch');
+        }
         for (let index = 0; index < lines.length; index += 1) {
             const line = lines[index];
             const quantity = Number(line.qty);
@@ -425,11 +793,21 @@ app.post('/api/recipes', async (req, res) => {
                         quantity, unit_code
                     ) VALUES ($1,$2,'item',$3,$4,$5)
                 `, [code, index, line.refId, quantity, normalizeUnitCode(line.unitId)]);
+
+                if (batchKey) {
+                    await client.query(`
+                        INSERT INTO batch_preparation_items (
+                            batch_preparation_key, item_code, quantity, unit_code
+                        ) VALUES ($1,$2,$3,$4)
+                        ON CONFLICT (batch_preparation_key, item_code) DO UPDATE SET
+                            quantity=EXCLUDED.quantity, unit_code=EXCLUDED.unit_code
+                    `, [batchKey, line.refId, quantity, normalizeUnitCode(line.unitId)]);
+                }
             }
         }
 
         await client.query('COMMIT');
-        res.status(201).json({ code, name });
+        res.status(201).json({ code, name, createdAsBatch: Boolean(existingCode) });
     } catch (error) {
         await client.query('ROLLBACK');
         res.status(400).json({ error: error.message });
@@ -449,7 +827,19 @@ app.put('/api/recipes/:code', async (req, res) => {
         if (!name) throw new Error('Recipe name is required');
 
         const existingCode = req.params.code;
-        const code = String(r.code || existingCode).trim();
+        let code = String(r.code || existingCode).trim();
+
+        if ((r.kind || 'sub') === 'menu') {
+            const menuMasterId = String(r.menuMasterId || r.menuMasterCode || existingCode).trim();
+            if (!menuMasterId) throw new Error('Select a menu master ID');
+            const masterResult = await pool.query(`SELECT menu_code, recipe_code FROM menu_master WHERE menu_code=$1`, [menuMasterId]);
+            if (masterResult.rows.length === 0) throw new Error('Selected menu master was not found');
+            if (masterResult.rows[0].recipe_code && masterResult.rows[0].recipe_code !== existingCode) {
+                throw new Error(`Menu master ${menuMasterId} already has a menu recipe`);
+            }
+            code = menuMasterId;
+        }
+
         await client.query('BEGIN');
 
         if (code !== existingCode) {
@@ -508,9 +898,18 @@ app.put('/api/recipes/:code', async (req, res) => {
 
 app.get('/api/state', async (_req, res) => {
     try {
-        const [users, units, items, purchases, recipes, batches, batchItems, recipeLines, conversions] = await Promise.all([
+        const [users, units, items, purchases, recipes, batches, batchItems, recipeLines, conversions, menus, menuPriceHistory] = await Promise.all([
             pool.query(`SELECT id, name, username, password, role FROM users ORDER BY name`),
-            pool.query(`SELECT code AS id, code, name, kind, is_base AS "isBase" FROM units ORDER BY code`),
+            pool.query(`
+                SELECT code AS id, code, name,
+                       CASE
+                           WHEN UPPER(code) IN ('KG', 'G') THEN 'weight'
+                           WHEN UPPER(code) IN ('LTR', 'L', 'ML') THEN 'volume'
+                           ELSE 'count'
+                       END AS kind,
+                       is_base AS "isBase"
+                FROM units ORDER BY code
+            `),
             pool.query(`SELECT item_code AS code, item_desc AS name, category, base_unit AS "baseUnitId", is_active AS active FROM item_master ORDER BY item_code`),
             pool.query(`SELECT purchase_id AS id, purchase_id AS "batchNo", purchase_date AS date, '' AS supplier, item_code AS "itemId", quantity AS qty, unit_code AS "unitId", rate, 0 AS "taxPct", 0 AS "freight", 'usr-purchase' AS "createdBy" FROM purchase ORDER BY purchase_date DESC, purchase_id DESC`),
             pool.query(`SELECT recipe_code AS code, recipe_name AS name, is_subrecipe, is_menuitem, remarks, is_active, yield_qty, yield_unit_code FROM recipe ORDER BY recipe_code`),
@@ -518,6 +917,14 @@ app.get('/api/state', async (_req, res) => {
             pool.query(`SELECT batch_preparation_key AS "batchKey", item_code AS "itemCode", quantity, unit_code AS "unitCode" FROM batch_preparation_items`),
             pool.query(`SELECT recipe_code AS "recipeCode", line_index AS "lineIndex", source_type AS "sourceType", item_code AS "itemCode", component_recipe_code AS "componentRecipeCode", quantity, unit_code AS "unitCode" FROM recipe_lines ORDER BY recipe_code, line_index`),
             pool.query(`SELECT conversion_key AS id, from_unit_code AS "fromUnitId", to_unit_code AS "toUnitId", factor, item_code AS "itemId", notes FROM unit_conversion ORDER BY conversion_key`),
+            pool.query(`SELECT menu_code AS id, menu_code AS code, menu_name AS name,
+                           recipe_code AS "recipeId", portion_qty AS "portionQty",
+                           portion_unit_code AS "portionUnitId", selling_price AS "sellingPrice",
+                           is_active AS active
+                       FROM menu_master ORDER BY menu_name`),
+            pool.query(`SELECT id, menu_code AS "menuCode", price,
+                           changed_at AS "changedAt"
+                       FROM menu_price_history ORDER BY changed_at, id`),
         ]);
 
         const itemList = items.rows.map((item) => ({
@@ -560,6 +967,7 @@ app.get('/api/state', async (_req, res) => {
                 code: recipe.code,
                 name: recipe.name,
                 kind: recipe.is_subrecipe ? 'sub' : 'menu',
+                menuMasterId: recipe.is_menuitem ? recipe.code : undefined,
                 yieldQty: Number(recipe.yield_qty ?? latestBatch?.qty ?? 1),
                 yieldUnitId: recipe.yield_unit_code || 'KG',
                 notes: recipe.remarks || '',
@@ -589,19 +997,17 @@ app.get('/api/state', async (_req, res) => {
             items: itemList,
             purchases: purchases.rows,
             recipes: recipeList,
-            menu: recipeList.filter((recipe) => {
-                const dbRecipe = recipes.rows.find((r) => r.code === recipe.code);
-                return dbRecipe ? (!dbRecipe.is_subrecipe || dbRecipe.is_menuitem) : false;
-            }).map((recipe) => ({
-                id: recipe.code,
-                code: recipe.code,
-                name: recipe.name,
-                group: 'Menu',
-                recipeId: recipe.code,
-                portionQty: 1,
-                portionUnitId: 'PCS',
-                sellingPrice: 0,
-                active: true,
+            menu: menus.rows.map((menu) => ({
+                ...menu,
+                portionQty: Number(menu.portionQty),
+                sellingPrice: Number(menu.sellingPrice),
+                priceHistory: menuPriceHistory.rows
+                    .filter((entry) => entry.menuCode === menu.code)
+                    .map((entry) => ({
+                        id: String(entry.id),
+                        price: Number(entry.price),
+                        changedAt: entry.changedAt,
+                    })),
             })),
         });
     } catch (error) {
@@ -775,23 +1181,31 @@ app.post('/api/conversions', async (req, res) => {
         if (!(factor > 0)) throw new Error('Conversion factor must be greater than zero');
         if (fromUnit === toUnit) throw new Error('From and to units must be different');
 
-        const key = `C-${String(c.id || '').replace(/^C-/, '').trim() || `${fromUnit}-${toUnit}`}-${c.itemId || 'GLOBAL'}`.replace(/[^A-Z0-9_-]/gi, '-').slice(0, 50);
         const itemCode = c.itemId ? String(c.itemId).trim() : null;
         if (itemCode) {
             const itemExists = await pool.query('SELECT 1 FROM item_master WHERE item_code=$1', [itemCode]);
             if (itemExists.rows.length === 0) throw new Error('Selected item was not found');
         }
 
+        const duplicate = await pool.query(`
+            SELECT conversion_key AS id
+            FROM unit_conversion
+            WHERE from_unit_code=$1
+              AND to_unit_code=$2
+              AND item_code IS NOT DISTINCT FROM $3
+            LIMIT 1
+        `, [fromUnit, toUnit, itemCode]);
+        if (duplicate.rows.length > 0) {
+            throw new Error(`Duplicate unit conversion: ${fromUnit} → ${toUnit} already exists${itemCode ? ` for item ${itemCode}` : ' globally'}.`);
+        }
+
+        const key = `C-${fromUnit}-${toUnit}-${c.itemId || 'GLOBAL'}`
+            .replace(/[^A-Z0-9_-]/gi, '-')
+            .slice(0, 50);
         const result = await pool.query(`
             INSERT INTO unit_conversion (
                 conversion_key, from_unit_code, to_unit_code, factor, item_code, notes
             ) VALUES ($1,$2,$3,$4,$5,$6)
-            ON CONFLICT (conversion_key) DO UPDATE SET
-                from_unit_code=EXCLUDED.from_unit_code,
-                to_unit_code=EXCLUDED.to_unit_code,
-                factor=EXCLUDED.factor,
-                item_code=EXCLUDED.item_code,
-                notes=EXCLUDED.notes
             RETURNING conversion_key AS id, from_unit_code AS "fromUnitId",
                 to_unit_code AS "toUnitId", factor, item_code AS "itemId", notes
         `, [key, fromUnit, toUnit, factor, itemCode, c.notes || null]);
@@ -843,6 +1257,15 @@ app.delete('/api/conversions/:id', async (req, res) => {
 const ensureRecipeSchema = async () => {
     await pool.query(`ALTER TABLE recipe ADD COLUMN IF NOT EXISTS yield_qty NUMERIC(18,3)`);
     await pool.query(`ALTER TABLE recipe ADD COLUMN IF NOT EXISTS yield_unit_code VARCHAR(20)`);
+    await pool.query(`ALTER TABLE units ADD COLUMN IF NOT EXISTS kind VARCHAR(20)`);
+    await pool.query(`
+        UPDATE units SET kind = CASE
+            WHEN UPPER(code) IN ('KG', 'G') THEN 'weight'
+            WHEN UPPER(code) IN ('LTR', 'L', 'ML') THEN 'volume'
+            ELSE 'count'
+        END
+        WHERE kind IS NULL
+    `);
     await pool.query(`
         CREATE TABLE IF NOT EXISTS recipe_lines (
             recipe_code VARCHAR(50) NOT NULL REFERENCES recipe(recipe_code) ON DELETE CASCADE,
@@ -866,6 +1289,69 @@ const ensureRecipeSchema = async () => {
         )
     `);
     await pool.query(`
+        CREATE TABLE IF NOT EXISTS menu_master (
+            menu_code VARCHAR(50) PRIMARY KEY,
+            menu_name VARCHAR(150) NOT NULL,
+            recipe_code VARCHAR(50) UNIQUE REFERENCES recipe(recipe_code) ON DELETE SET NULL,
+            portion_qty NUMERIC(18,3) NOT NULL DEFAULT 1 CHECK (portion_qty > 0),
+            portion_unit_code VARCHAR(20) NOT NULL REFERENCES units(code),
+            selling_price NUMERIC(18,2) NOT NULL DEFAULT 0 CHECK (selling_price >= 0),
+            is_active BOOLEAN NOT NULL DEFAULT TRUE
+        )
+    `);
+    await pool.query(`
+        ALTER TABLE menu_master
+        DROP CONSTRAINT IF EXISTS menu_master_menu_code_fkey
+    `);
+    await pool.query(`
+        ALTER TABLE menu_master
+        DROP CONSTRAINT IF EXISTS menu_code_matches_recipe
+    `);
+    await pool.query(`
+        ALTER TABLE menu_master
+        DROP CONSTRAINT IF EXISTS menu_master_recipe_code_fkey
+    `);
+    await pool.query(`
+        ALTER TABLE menu_master
+        ADD CONSTRAINT menu_master_recipe_code_fkey
+        FOREIGN KEY (recipe_code) REFERENCES recipe(recipe_code) ON DELETE SET NULL
+    `);
+    await pool.query(`
+        ALTER TABLE menu_master
+        ALTER COLUMN recipe_code DROP NOT NULL
+    `);
+    await pool.query(`
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_menu_master_name_ci
+        ON menu_master (LOWER(TRIM(menu_name)))
+    `);
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS menu_price_history (
+            id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+            menu_code VARCHAR(50) NOT NULL REFERENCES menu_master(menu_code) ON DELETE CASCADE,
+            price NUMERIC(18,2) NOT NULL CHECK (price >= 0),
+            changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+    `);
+    await pool.query(`
+        INSERT INTO menu_master (
+            menu_code, menu_name, recipe_code, portion_qty,
+            portion_unit_code, selling_price, is_active
+        )
+        SELECT recipe_code, recipe_name, recipe_code, 1,
+               CASE WHEN EXISTS (
+                   SELECT 1 FROM units WHERE code = recipe.yield_unit_code
+               ) THEN recipe.yield_unit_code ELSE 'PCS' END,
+               0, is_active
+        FROM recipe
+        WHERE is_menuitem = TRUE
+        ON CONFLICT (menu_code) DO NOTHING
+    `);
+    await pool.query(`
+        ALTER TABLE unit_conversion
+        ADD COLUMN IF NOT EXISTS item_code VARCHAR(50)
+        REFERENCES item_master(item_code)
+    `);
+    await pool.query(`
         INSERT INTO unit_conversion (conversion_key, from_unit_code, to_unit_code, factor, notes)
         VALUES
             ('C-KG-G', 'KG', 'G', 1000, '1 kilogram = 1000 grams'),
@@ -880,11 +1366,15 @@ const ensureRecipeSchema = async () => {
     `);
 };
 
-ensureRecipeSchema()
-    .then(() => app.listen(port, () => {
-        console.log(`Recipe API listening on http://localhost:${port}`);
-    }))
-    .catch((error) => {
-        console.error('Failed to initialize recipe schema:', error);
-        process.exit(1);
-    });
+export { app, ensureRecipeSchema };
+
+if (!process.env.VERCEL) {
+    ensureRecipeSchema()
+        .then(() => app.listen(port, () => {
+            console.log(`Recipe API listening on http://localhost:${port}`);
+        }))
+        .catch((error) => {
+            console.error('Failed to initialize recipe schema:', error);
+            process.exit(1);
+        });
+}

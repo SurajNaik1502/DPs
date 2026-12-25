@@ -82,14 +82,13 @@ export interface Recipe {
   lines: RecipeLine[];
   batches?: RecipeBatch[];
   sellingPrice?: number;
-  menuGroup?: string;
+  menuMasterId?: string;
 }
 
 export interface MenuItem {
   id: string;
   code: string;
   name: string;
-  group: string;
   recipeId: string;
   portionQty: number;
   portionUnitId: string;

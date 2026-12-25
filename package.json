@@ -4,13 +4,15 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "concurrently \"node server/new_index.js\" \"vite --host 0.0.0.0 --port 5173 --strictPort\"",
+    "dev": "concurrently \"node --env-file-if-exists=.env server/new_index.js\" \"vite --host 0.0.0.0 --port 5175 --strictPort\"",
+    "start": "node --env-file-if-exists=.env server/new_index.js",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "predeploy": "npm run build",
     "deploy": "gh-pages -d dist"
   },
   "dependencies": {
+    "@vercel/analytics": "^2.0.1",
     "cors": "^2.8.5",
     "express": "^5.1.0",
     "pg": "^8.16.0",

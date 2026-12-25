@@ -13,6 +13,34 @@ export function Conversions() {
   const [edit, setEdit] = useState<Conversion | null>(null);
 
   const persist = async (conversion: Conversion) => {
+    if (conversion.fromUnitId === conversion.toUnitId) {
+      window.alert(
+        "From unit and to unit cannot be the same. This is a duplicate unit conversion.",
+      );
+      return;
+    }
+
+    const duplicate = state.conversions.find(
+      (existing) =>
+        existing.id !== conversion.id &&
+        existing.fromUnitId === conversion.fromUnitId &&
+        existing.toUnitId === conversion.toUnitId &&
+        (existing.itemId ?? null) === (conversion.itemId ?? null),
+    );
+    if (duplicate) {
+      window.alert(
+        `Duplicate unit conversion: ${unitCode(
+          state,
+          conversion.fromUnitId,
+        )} → ${unitCode(state, conversion.toUnitId)} already exists${
+          conversion.itemId
+            ? ` for ${state.items.find((item) => item.id === conversion.itemId)?.name ?? "the selected item"}`
+            : " globally"
+        }.`,
+      );
+      return;
+    }
+
     try {
       await saveConversionToDb(conversion);
       await refreshFromDb();
@@ -58,7 +86,7 @@ export function Conversions() {
               fromUnitId: state.units[0]?.id ?? "",
               toUnitId: state.units[1]?.id ?? "",
               factor: 1,
-            })
+            }) 
           }
         >
           New conversion

@@ -12,6 +12,7 @@ import { Reports } from "./pages/Reports";
 import { Units } from "./pages/Units";
 import { useStore } from "./store/db";
 import type { Role } from "./types";
+import { Analytics } from "@vercel/analytics/react";
 
 function Guard({ children, roles }: { children: ReactNode; roles?: Role[] }) {
   const { user } = useStore();
@@ -22,26 +23,29 @@ function Guard({ children, roles }: { children: ReactNode; roles?: Role[] }) {
 
 export default function App() {
   return (
-    <Routes>
-      <Route path="/login" element={<Login />} />
-      <Route
-        element={
-          <Guard>
-            <Layout />
-          </Guard>
-        }
-      >
-        <Route path="/" element={<Dashboard />} />
-        <Route path="/items" element={<Items />} />
-        <Route path="/units" element={<Units />} />
-        <Route path="/conversions" element={<Conversions />} />
-        <Route path="/menu" element={<MenuPage />} />
-        <Route path="/purchase" element={<PurchasePage />} />
-        <Route path="/component-recipes" element={<Recipes kind="sub" />} />
-        <Route path="/menu-recipes" element={<Recipes kind="menu" />} />
-        <Route path="/reports" element={<Reports />} />
-      </Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <>
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route
+          element={
+            <Guard>
+              <Layout />
+            </Guard>
+          }
+        >
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/items" element={<Items />} />
+          <Route path="/units" element={<Units />} />
+          <Route path="/conversions" element={<Conversions />} />
+          <Route path="/menu" element={<MenuPage />} />
+          <Route path="/purchase" element={<PurchasePage />} />
+          <Route path="/component-recipes" element={<Recipes kind="sub" />} />
+          <Route path="/menu-recipes" element={<Recipes kind="menu" />} />
+          <Route path="/reports" element={<Reports />} />
+        </Route>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+      <Analytics />
+    </>
   );
 }
