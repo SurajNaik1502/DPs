@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import * as XLSX from "xlsx";
 import { Modal } from "../components/Modal";
 import {
+  deleteRecipeBatchFromDb,
   deleteRecipeFromDb,
   importRecipesToDb,
   saveRecipeBatchToDb,
@@ -202,6 +203,18 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
         error instanceof Error
           ? error.message
           : "Failed to delete component recipe",
+      );
+    }
+  };
+
+  const deleteBatch = async (recipe: Recipe, batchId: string) => {
+    if (!window.confirm(`Delete this batch of "${recipe.name}"?`)) return;
+    try {
+      await deleteRecipeBatchFromDb(recipe.code, batchId);
+      await refreshFromDb();
+    } catch (error) {
+      window.alert(
+        error instanceof Error ? error.message : "Failed to delete batch",
       );
     }
   };
@@ -457,314 +470,339 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
         </div>
         <div className="recipe-table-wrap">
           <table className="recipe-table">
-          <thead>
-            <tr>
-              <th>Code</th>
-              <th>Name</th>
-              <th>Latest</th>
-              <th className="num">Batch cost</th>
-              <th
-                className="num"
-                title="For litre-based yields, cost per kg is estimated using 1 L ≈ 1 kg unless an exact conversion is configured."
-              >
-                Cost / kg
-              </th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => {
-              const kg = costPerKg(state, r);
-              const isExpanded = expandedId === r.id;
-              const latestBatch =
-                r.batches && r.batches.length > 0
-                  ? [...r.batches].sort(
-                      (a, b) =>
-                        new Date(b.madeAt).getTime() -
-                        new Date(a.madeAt).getTime(),
-                    )[0]
-                  : null;
+            <thead>
+              <tr>
+                <th>Code</th>
+                <th>Name</th>
+                <th>Latest</th>
+                <th className="num">Batch cost</th>
+                <th
+                  className="num"
+                  title="For litre-based yields, cost per kg is estimated using 1 L ≈ 1 kg unless an exact conversion is configured."
+                >
+                  Cost / kg
+                </th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const kg = costPerKg(state, r);
+                const isExpanded = expandedId === r.id;
+                const latestBatch =
+                  r.batches && r.batches.length > 0
+                    ? [...r.batches].sort(
+                        (a, b) =>
+                          new Date(b.madeAt).getTime() -
+                          new Date(a.madeAt).getTime(),
+                      )[0]
+                    : null;
 
-              const latestBatchRecipe = latestBatch
-                ? {
-                    ...r,
-                    lines: latestBatch.lines?.length
-                      ? latestBatch.lines
-                      : r.lines,
-                    yieldQty: latestBatch.qty,
-                    yieldUnitId: latestBatch.unitId,
-                  }
-                : r;
-              const calculatedLatestBatchCost =
-                latestBatch && r.kind === "sub"
-                  ? recipeCost(state, latestBatchRecipe).total
-                  : recipeCost(state, r).total;
-              const latestBatchCost =
-                latestBatch?.batchCost ?? calculatedLatestBatchCost;
-
-              const latestPerKg =
-                latestBatch && r.kind === "sub"
-                  ? (() => {
-                      return (
-                        latestBatch.costPerKg ??
-                        (() => {
-                          const kgValue = convertToKg(
-                            state,
-                            latestBatch.qty,
-                            latestBatch.unitId,
-                          );
-                          return kgValue && kgValue > 0
-                            ? latestBatchCost / kgValue
-                            : kg.perKg;
-                        })()
-                      );
-                    })()
-                  : kg.perKg;
-              const latestPerKgEstimated = Boolean(
-                latestBatch &&
-                usesEstimatedKgConversion(state, latestBatch.unitId),
-              );
-
-              return (
-                <Fragment key={r.id}>
-                  <tr
-                    onClick={() =>
-                      setExpandedId((prev) => (prev === r.id ? null : r.id))
+                const latestBatchRecipe = latestBatch
+                  ? {
+                      ...r,
+                      lines: latestBatch.lines?.length
+                        ? latestBatch.lines
+                        : r.lines,
+                      yieldQty: latestBatch.qty,
+                      yieldUnitId: latestBatch.unitId,
                     }
-                    style={{ cursor: "pointer" }}
-                  >
-                    <td>{r.code}</td>
-                    <td>
-                      {r.name}{" "}
-                      <span className={`tag ${r.kind}`}>
-                        {r.kind === "sub" ? "component" : "menu"}
-                      </span>
-                    </td>
-                    <td>
-                      {latestBatch ? (
-                        <div className="latest-summary">
-                          <strong>{fmtQty(latestBatch.qty)}</strong>
-                          <span>{unitCode(state, latestBatch.unitId)}</span>
-                        </div>
-                      ) : (
-                        <span className="muted">No batch</span>
-                      )}
-                    </td>
-                    <td className="num">{fmtMoney(latestBatchCost)}</td>
-                    <td className="num">
-                      {latestPerKg == null
-                        ? "—"
-                        : `${latestPerKgEstimated ? "≈ " : ""}${fmtMoney(latestPerKg)}`}
-                    </td>
-                    <td>
-                      <div className="row-actions">
-                        {r.kind === "menu" && (
-                          <button
-                            className="btn ghost small"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setEditingBatchId(null);
-                              setEdit({
-                                ...structuredClone(r),
-                                menuMasterId:
-                                  r.menuMasterId ??
-                                  (r.kind === "menu" ? r.code : undefined),
-                              });
-                            }}
-                          >
-                            Edit
-                          </button>
-                        )}
-                        {r.kind === "sub" && (
-                          <button
-                            type="button"
-                            className="recipe-delete-button"
-                            aria-label={`Delete component recipe ${r.name}`}
-                            title="Delete component recipe"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void deleteComponent(r);
-                            }}
-                          >
-                            <svg
-                              aria-hidden="true"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            >
-                              <path d="M3 6h18M8 6V4h8v2m3 0-.9 14H5.9L5 6m4 4v6m6-6v6" />
-                            </svg>
-                          </button>
-                        )}
-                        <span className="caret">{isExpanded ? "▾" : "▸"}</span>
-                      </div>
-                    </td>
-                  </tr>
-                  {isExpanded && (
-                    <tr className="recipe-detail-row">
-                      <td colSpan={6}>
-                        <div className="recipe-detail-panel">
-                          <div className="recipe-detail-header">
-                            <div>
-                              <strong>{r.name}</strong>
-                              <div className="muted">
-                                {r.notes || "No notes"}
-                              </div>
-                            </div>
-                            <div className="num">
-                              <div className="muted">Yield</div>
-                              <strong>
-                                {fmtQty(r.yieldQty)}{" "}
-                                {unitCode(state, r.yieldUnitId)}
-                              </strong>
-                            </div>
+                  : r;
+                const calculatedLatestBatchCost =
+                  latestBatch && r.kind === "sub"
+                    ? recipeCost(state, latestBatchRecipe).total
+                    : recipeCost(state, r).total;
+                const latestBatchCost =
+                  latestBatch?.batchCost ?? calculatedLatestBatchCost;
+
+                const latestPerKg =
+                  latestBatch && r.kind === "sub"
+                    ? (() => {
+                        return (
+                          latestBatch.costPerKg ??
+                          (() => {
+                            const kgValue = convertToKg(
+                              state,
+                              latestBatch.qty,
+                              latestBatch.unitId,
+                            );
+                            return kgValue && kgValue > 0
+                              ? latestBatchCost / kgValue
+                              : kg.perKg;
+                          })()
+                        );
+                      })()
+                    : kg.perKg;
+                const latestPerKgEstimated = Boolean(
+                  latestBatch &&
+                  usesEstimatedKgConversion(state, latestBatch.unitId),
+                );
+
+                return (
+                  <Fragment key={r.id}>
+                    <tr
+                      onClick={() =>
+                        setExpandedId((prev) => (prev === r.id ? null : r.id))
+                      }
+                      style={{ cursor: "pointer" }}
+                    >
+                      <td>{r.code}</td>
+                      <td>
+                        {r.name}{" "}
+                        <span className={`tag ${r.kind}`}>
+                          {r.kind === "sub" ? "component" : "menu"}
+                        </span>
+                      </td>
+                      <td>
+                        {latestBatch ? (
+                          <div className="latest-summary">
+                            <strong>{fmtQty(latestBatch.qty)}</strong>
+                            <span>{unitCode(state, latestBatch.unitId)}</span>
                           </div>
-
-                          {r.kind === "sub" &&
-                          r.batches &&
-                          r.batches.length > 0 ? (
-                            <div className="batch-list">
-                              {r.batches
-                                .slice()
-                                .sort(
-                                  (a, b) =>
-                                    new Date(b.madeAt).getTime() -
-                                    new Date(a.madeAt).getTime(),
-                                )
-                                .map((batch) => {
-                                  const batchRecipe = {
-                                    ...r,
-                                    lines: batch.lines?.length
-                                      ? batch.lines
-                                      : r.lines,
-                                    yieldQty: batch.qty,
-                                    yieldUnitId: batch.unitId,
-                                  };
-                                  const calculatedCost = recipeCost(
-                                    state,
-                                    batchRecipe,
-                                  ).total;
-                                  const batchCost =
-                                    batch.batchCost ?? calculatedCost;
-                                  const kg = convertToKg(
-                                    state,
-                                    batch.qty,
-                                    batch.unitId,
-                                  );
-                                  const batchPerKg =
-                                    batch.costPerKg ??
-                                    (kg && kg > 0 ? batchCost / kg : null);
-                                  const batchPerKgEstimated =
-                                    usesEstimatedKgConversion(
-                                      state,
-                                      batch.unitId,
-                                    );
-                                  return (
-                                    <div
-                                      key={batch.id}
-                                      className="recipe-batch-item"
-                                    >
-                                      <div className="recipe-batch-header">
-                                        <strong>
-                                          {new Date(
-                                            batch.madeAt,
-                                          ).toLocaleString()}
-                                        </strong>
-                                        <span className="batch-tag">
-                                          {fmtQty(batch.qty)}{" "}
-                                          {unitCode(state, batch.unitId)}
-                                        </span>
-                                      </div>
-                                      <div className="recipe-batch-meta">
-                                        <span>
-                                          Batch cost: {fmtMoney(batchCost)}
-                                        </span>
-                                        <span>
-                                          {batchPerKgEstimated
-                                            ? "Cost / kg (approx.): "
-                                            : "Cost / kg: "}
-                                          {batchPerKg == null
-                                            ? "—"
-                                            : `${batchPerKgEstimated ? "≈ " : ""}${fmtMoney(batchPerKg)}`}
-                                        </span>
-                                        <button
-                                          className="btn ghost small"
-                                          onClick={() => {
-                                            setEditingBatchId(batch.id);
-                                            setBatchPrepDate(
-                                              localDateTimeValue(batch.madeAt),
-                                            );
-                                            setEdit({
-                                              ...structuredClone(r),
-                                              yieldQty: batch.qty,
-                                              yieldUnitId: batch.unitId,
-                                              lines: structuredClone(
-                                                batch.lines?.length
-                                                  ? batch.lines
-                                                  : r.lines,
-                                              ),
-                                            });
-                                          }}
-                                        >
-                                          Edit batch
-                                        </button>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                            </div>
-                          ) : (
-                            <p className="muted">
-                              No production timestamps available for this
-                              recipe.
-                            </p>
+                        ) : (
+                          <span className="muted">No batch</span>
+                        )}
+                      </td>
+                      <td className="num">{fmtMoney(latestBatchCost)}</td>
+                      <td className="num">
+                        {latestPerKg == null
+                          ? "—"
+                          : `${latestPerKgEstimated ? "≈ " : ""}${fmtMoney(latestPerKg)}`}
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          {r.kind === "menu" && (
+                            <button
+                              className="btn ghost small"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingBatchId(null);
+                                setEdit({
+                                  ...structuredClone(r),
+                                  menuMasterId:
+                                    r.menuMasterId ??
+                                    (r.kind === "menu" ? r.code : undefined),
+                                });
+                              }}
+                            >
+                              Edit
+                            </button>
                           )}
-
-                          <table className="inner-table">
-                            <thead>
-                              <tr>
-                                <th>Line</th>
-                                <th className="num">Qty</th>
-                                <th className="num">Cost</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {explodeRecipe(state, r)
-                                .filter((l) => l.path === r.name)
-                                .map((l, idx) => (
-                                  <tr key={idx}>
-                                    <td>
-                                      {l.name}
-                                      <div className="muted">
-                                        {l.source === "recipe"
-                                          ? "component recipe"
-                                          : "item"}
-                                      </div>
-                                    </td>
-                                    <td className="num">
-                                      {fmtQty(l.qty)}{" "}
-                                      {unitCode(state, l.unitId)}
-                                    </td>
-                                    <td className="num">
-                                      {l.cost == null
-                                        ? l.note
-                                        : fmtMoney(l.cost)}
-                                    </td>
-                                  </tr>
-                                ))}
-                            </tbody>
-                          </table>
+                          {r.kind === "sub" && (
+                            <button
+                              type="button"
+                              className="recipe-delete-button"
+                              aria-label={`Delete component recipe ${r.name}`}
+                              title="Delete component recipe"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void deleteComponent(r);
+                              }}
+                            >
+                              <svg
+                                aria-hidden="true"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.8"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              >
+                                <path d="M3 6h18M8 6V4h8v2m3 0-.9 14H5.9L5 6m4 4v6m6-6v6" />
+                              </svg>
+                            </button>
+                          )}
+                          <span className="caret">
+                            {isExpanded ? "▾" : "▸"}
+                          </span>
                         </div>
                       </td>
                     </tr>
-                  )}
-                </Fragment>
-              );
-            })}
-          </tbody>
+                    {isExpanded && (
+                      <tr className="recipe-detail-row">
+                        <td colSpan={6}>
+                          <div className="recipe-detail-panel">
+                            <div className="recipe-detail-header">
+                              <div>
+                                <strong>{r.name}</strong>
+                                <div className="muted">
+                                  {r.notes || "No notes"}
+                                </div>
+                              </div>
+                              <div className="num">
+                                <div className="muted">Yield</div>
+                                <strong>
+                                  {fmtQty(r.yieldQty)}{" "}
+                                  {unitCode(state, r.yieldUnitId)}
+                                </strong>
+                              </div>
+                            </div>
+
+                            {r.kind === "sub" &&
+                            r.batches &&
+                            r.batches.length > 0 ? (
+                              <div className="batch-list">
+                                {r.batches
+                                  .slice()
+                                  .sort(
+                                    (a, b) =>
+                                      new Date(b.madeAt).getTime() -
+                                      new Date(a.madeAt).getTime(),
+                                  )
+                                  .map((batch) => {
+                                    const batchRecipe = {
+                                      ...r,
+                                      lines: batch.lines?.length
+                                        ? batch.lines
+                                        : r.lines,
+                                      yieldQty: batch.qty,
+                                      yieldUnitId: batch.unitId,
+                                    };
+                                    const calculatedCost = recipeCost(
+                                      state,
+                                      batchRecipe,
+                                    ).total;
+                                    const batchCost =
+                                      batch.batchCost ?? calculatedCost;
+                                    const kg = convertToKg(
+                                      state,
+                                      batch.qty,
+                                      batch.unitId,
+                                    );
+                                    const batchPerKg =
+                                      batch.costPerKg ??
+                                      (kg && kg > 0 ? batchCost / kg : null);
+                                    const batchPerKgEstimated =
+                                      usesEstimatedKgConversion(
+                                        state,
+                                        batch.unitId,
+                                      );
+                                    return (
+                                      <div
+                                        key={batch.id}
+                                        className="recipe-batch-item"
+                                      >
+                                        <div className="recipe-batch-header">
+                                          <strong>
+                                            {new Date(
+                                              batch.madeAt,
+                                            ).toLocaleString()}
+                                          </strong>
+                                          <span className="batch-tag">
+                                            {fmtQty(batch.qty)}{" "}
+                                            {unitCode(state, batch.unitId)}
+                                          </span>
+                                        </div>
+                                        <div className="recipe-batch-meta">
+                                          <span>
+                                            Batch cost: {fmtMoney(batchCost)}
+                                          </span>
+                                          <span>
+                                            {batchPerKgEstimated
+                                              ? "Cost / kg (approx.): "
+                                              : "Cost / kg: "}
+                                            {batchPerKg == null
+                                              ? "—"
+                                              : `${batchPerKgEstimated ? "≈ " : ""}${fmtMoney(batchPerKg)}`}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            className="recipe-delete-button batch-delete-button"
+                                            aria-label={`Delete batch from ${r.name} on ${new Date(batch.madeAt).toLocaleString()}`}
+                                            title="Delete batch"
+                                            onClick={() =>
+                                              void deleteBatch(r, batch.id)
+                                            }
+                                          >
+                                            <svg
+                                              aria-hidden="true"
+                                              viewBox="0 0 24 24"
+                                              fill="none"
+                                              stroke="currentColor"
+                                              strokeWidth="1.8"
+                                              strokeLinecap="round"
+                                              strokeLinejoin="round"
+                                            >
+                                              <path d="M3 6h18M8 6V4h8v2m3 0-.9 14H5.9L5 6m4 4v6m6-6v6" />
+                                            </svg>
+                                          </button>
+                                          <button
+                                            className="btn ghost small"
+                                            onClick={() => {
+                                              setEditingBatchId(batch.id);
+                                              setBatchPrepDate(
+                                                localDateTimeValue(
+                                                  batch.madeAt,
+                                                ),
+                                              );
+                                              setEdit({
+                                                ...structuredClone(r),
+                                                yieldQty: batch.qty,
+                                                yieldUnitId: batch.unitId,
+                                                lines: structuredClone(
+                                                  batch.lines?.length
+                                                    ? batch.lines
+                                                    : r.lines,
+                                                ),
+                                              });
+                                            }}
+                                          >
+                                            Edit batch
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                              </div>
+                            ) : (
+                              <p className="muted">
+                                No production timestamps available for this
+                                recipe.
+                              </p>
+                            )}
+
+                            <table className="inner-table">
+                              <thead>
+                                <tr>
+                                  <th>Line</th>
+                                  <th className="num">Qty</th>
+                                  <th className="num">Cost</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {explodeRecipe(state, r)
+                                  .filter((l) => l.path === r.name)
+                                  .map((l, idx) => (
+                                    <tr key={idx}>
+                                      <td>
+                                        {l.name}
+                                        <div className="muted">
+                                          {l.source === "recipe"
+                                            ? "component recipe"
+                                            : "item"}
+                                        </div>
+                                      </td>
+                                      <td className="num">
+                                        {fmtQty(l.qty)}{" "}
+                                        {unitCode(state, l.unitId)}
+                                      </td>
+                                      <td className="num">
+                                        {l.cost == null
+                                          ? l.note
+                                          : fmtMoney(l.cost)}
+                                      </td>
+                                    </tr>
+                                  ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </tbody>
           </table>
         </div>
         {rows.length === 0 && (

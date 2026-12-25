@@ -810,8 +810,8 @@ tr:hover td {
     flex-wrap: wrap;
   }
 
-  .recipe-detail-header > *,
-  .recipe-batch-header > * {
+  .recipe-detail-header>*,
+  .recipe-batch-header>* {
     min-width: 0;
     overflow-wrap: anywhere;
   }
@@ -821,20 +821,20 @@ tr:hover td {
     gap: 8px;
   }
 
-  .line-row > :nth-child(1) {
+  .line-row> :nth-child(1) {
     grid-column: 1;
   }
 
-  .line-row > :nth-child(2) {
+  .line-row> :nth-child(2) {
     grid-column: 1 / -1;
   }
 
-  .line-row > :nth-child(3),
-  .line-row > :nth-child(4) {
+  .line-row> :nth-child(3),
+  .line-row> :nth-child(4) {
     min-width: 0;
   }
 
-  .line-row > :nth-child(5) {
+  .line-row> :nth-child(5) {
     grid-column: 2;
     grid-row: 1;
     justify-self: end;

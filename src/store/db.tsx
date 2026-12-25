@@ -249,6 +249,18 @@ export async function deleteRecipeFromDb(code: string) {
   return response.json();
 }
 
+export async function deleteRecipeBatchFromDb(code: string, batchId: string) {
+  const response = await fetch(
+    `${API_BASE}/api/recipes/${encodeURIComponent(code)}/batches/${encodeURIComponent(batchId)}`,
+    { method: "DELETE" },
+  );
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || "Failed to delete batch");
+  }
+  return response.json();
+}
+
 export async function saveMenuToDb(menu: {
   id?: string;
   code: string;
