@@ -426,9 +426,6 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
               : "Menu recipe modules that convert component recipes into plated outputs."}
           </p>
         </div>
-        <button className="btn" onClick={startNewRecipe}>
-          New {isComponent ? "component recipe" : "menu recipe"}
-        </button>
       </div>
       <div className="item-page-actions">
         {isComponent && (
@@ -458,7 +455,8 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
             aria-label={`Search ${isComponent ? "component" : "menu"} recipes by code or name`}
           />
         </div>
-        <table>
+        <div className="recipe-table-wrap">
+          <table className="recipe-table">
           <thead>
             <tr>
               <th>Code</th>
@@ -767,7 +765,8 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
               );
             })}
           </tbody>
-        </table>
+          </table>
+        </div>
         {rows.length === 0 && (
           <p className="muted" style={{ padding: "12px 0" }}>
             {searchQuery.trim()
