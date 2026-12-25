@@ -61,7 +61,11 @@ a {
 }
 
 .login-wrap {
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: grid;
   grid-template-columns: 1.1fr 0.9fr;
   background:
@@ -990,6 +994,7 @@ tr:hover td {
 
   .login-wrap {
     grid-template-columns: 1fr;
+    align-content: start;
   }
 
   .login-story {
