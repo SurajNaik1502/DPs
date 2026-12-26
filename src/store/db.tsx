@@ -244,7 +244,7 @@ export async function deleteRecipeFromDb(code: string) {
   );
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.error || "Failed to delete component recipe");
+    throw new Error(error.error || "Failed to delete recipe");
   }
   return response.json();
 }

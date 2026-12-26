@@ -668,20 +668,20 @@ app.delete('/api/recipes/:code', async (req, res) => {
     try {
         await client.query('BEGIN');
         const recipe = await client.query(
-            `SELECT recipe_code FROM recipe WHERE recipe_code=$1 AND is_subrecipe=TRUE FOR UPDATE`,
+            `SELECT recipe_code, is_subrecipe FROM recipe WHERE recipe_code=$1 FOR UPDATE`,
             [req.params.code],
         );
-        if (recipe.rows.length === 0) throw new Error('Component recipe not found');
+        if (recipe.rows.length === 0) throw new Error('Recipe not found');
         const references = await client.query(`
             SELECT recipe_code FROM recipe_lines
             WHERE component_recipe_code=$1 AND recipe_code<>$1
-            UNION
-            SELECT recipe_code FROM menu_master WHERE recipe_code=$1
             LIMIT 1
         `, [req.params.code]);
         if (references.rows.length > 0) {
-            throw new Error('Cannot delete this component recipe because another recipe or menu master uses it.');
+            throw new Error('Cannot delete this recipe because another recipe uses it.');
         }
+        // Remove only the recipe. Keep the menu master available for a replacement recipe.
+        await client.query('UPDATE menu_master SET recipe_code=NULL WHERE recipe_code=$1', [req.params.code]);
         await client.query('DELETE FROM batch_preparation WHERE recipe_code=$1', [req.params.code]);
         await client.query('DELETE FROM recipe_lines WHERE recipe_code=$1', [req.params.code]);
         await client.query('DELETE FROM recipe WHERE recipe_code=$1', [req.params.code]);

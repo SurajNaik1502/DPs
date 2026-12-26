@@ -10,6 +10,9 @@ export function PurchasePage() {
   const { state, refreshFromDb, user } = useStore();
   const [q, setQ] = useState("");
   const [edit, setEdit] = useState<Purchase | null>(null);
+  const [manualItemSearch, setManualItemSearch] = useState<
+    Record<number, string>
+  >({});
   const [uploadStatus, setUploadStatus] = useState("");
   const [uploading, setUploading] = useState(false);
   const [pendingImport, setPendingImport] = useState<
@@ -285,7 +288,19 @@ export function PurchasePage() {
     setPendingImport((current) =>
       current.filter((_, rowIndex) => rowIndex !== index),
     );
+    setManualItemSearch((current) => {
+      const next: Record<number, string> = {};
+      Object.entries(current).forEach(([key, value]) => {
+        const rowIndex = Number(key);
+        if (rowIndex < index) next[rowIndex] = value;
+        if (rowIndex > index) next[rowIndex - 1] = value;
+      });
+      return next;
+    });
   };
+
+  const normalizedItemSearch = (value: string) =>
+    value.toLocaleLowerCase().replace(/[^a-z0-9]/g, "");
 
   const downloadPurchaseTemplate = () => {
     const workbook = XLSX.utils.book_new();
@@ -333,6 +348,7 @@ export function PurchasePage() {
           className="btn"
           onClick={() => {
             setPendingImport([]);
+            setManualItemSearch({});
             setInputMode(null);
             setUploadStatus("");
             setEdit({
@@ -415,6 +431,7 @@ export function PurchasePage() {
           }
           onClose={() => {
             setPendingImport([]);
+            setManualItemSearch({});
             setInputMode(null);
             setUploadStatus("");
             setEdit(null);
@@ -596,7 +613,7 @@ export function PurchasePage() {
                       + Add row
                     </button>
                   </div>
-                  <table className="purchase-grid">
+                  <table className="purchase-grid manual-purchase-grid">
                     <thead>
                       <tr>
                         <th>Batch</th>
@@ -635,33 +652,114 @@ export function PurchasePage() {
                             />
                           </td>
                           <td>
-                            <select
-                              value={row.itemId}
-                              onChange={(e) => {
-                                const item = state.items.find(
-                                  (i) => i.id === e.target.value,
-                                );
-                                setPendingImport((current) =>
-                                  current.map((itemRow, rowIndex) =>
-                                    rowIndex === index
-                                      ? {
-                                          ...itemRow,
-                                          itemId: e.target.value,
-                                          unitId:
-                                            item?.purchaseUnitId ??
-                                            itemRow.unitId,
-                                        }
-                                      : itemRow,
-                                  ),
-                                );
-                              }}
-                            >
-                              {state.items.map((item) => (
-                                <option key={item.id} value={item.id}>
-                                  {item.code} {item.name}
-                                </option>
-                              ))}
-                            </select>
+                            {(() => {
+                              const selectedItem = state.items.find(
+                                (item) => item.id === row.itemId,
+                              );
+                              const searchText =
+                                manualItemSearch[index] ??
+                                (selectedItem
+                                  ? `${selectedItem.code} — ${selectedItem.name}`
+                                  : "");
+                              const query = normalizedItemSearch(searchText);
+                              const matches = state.items.filter((item) =>
+                                query
+                                  ? normalizedItemSearch(
+                                      `${item.code} ${item.name}`,
+                                    ).includes(query)
+                                  : true,
+                              );
+                              return (
+                                <div className="purchase-item-picker">
+                                  <input
+                                    className="purchase-item-search"
+                                    type="search"
+                                    autoComplete="off"
+                                    placeholder="Search item code or name"
+                                    aria-label={`Search item for purchase row ${index + 1}`}
+                                    value={searchText}
+                                    onChange={(event) => {
+                                      const value = event.target.value;
+                                      const valueKey =
+                                        normalizedItemSearch(value);
+                                      const chosenItem = state.items.find(
+                                        (item) =>
+                                          normalizedItemSearch(item.code) ===
+                                            valueKey ||
+                                          normalizedItemSearch(item.name) ===
+                                            valueKey ||
+                                          normalizedItemSearch(
+                                            `${item.code} ${item.name}`,
+                                          ) === valueKey,
+                                      );
+                                      setManualItemSearch((current) => ({
+                                        ...current,
+                                        [index]: chosenItem ? "" : value,
+                                      }));
+                                      setPendingImport((current) =>
+                                        current.map((itemRow, rowIndex) =>
+                                          rowIndex === index
+                                            ? {
+                                                ...itemRow,
+                                                itemId: chosenItem?.id ?? "",
+                                                unitId:
+                                                  chosenItem?.purchaseUnitId ??
+                                                  itemRow.unitId,
+                                              }
+                                            : itemRow,
+                                        ),
+                                      );
+                                    }}
+                                  />
+                                  {manualItemSearch[index] && (
+                                    <div
+                                      className="purchase-item-suggestions"
+                                      role="listbox"
+                                      aria-label="Matching items"
+                                    >
+                                      {matches.length > 0 ? (
+                                        matches.slice(0, 30).map((item) => (
+                                          <button
+                                            type="button"
+                                            key={item.id}
+                                            role="option"
+                                            aria-selected={
+                                              item.id === row.itemId
+                                            }
+                                            onClick={() => {
+                                              setManualItemSearch(
+                                                (current) => ({
+                                                  ...current,
+                                                  [index]: "",
+                                                }),
+                                              );
+                                              setPendingImport((current) =>
+                                                current.map(
+                                                  (itemRow, rowIndex) =>
+                                                    rowIndex === index
+                                                      ? {
+                                                          ...itemRow,
+                                                          itemId: item.id,
+                                                          unitId:
+                                                            item.purchaseUnitId,
+                                                        }
+                                                      : itemRow,
+                                                ),
+                                              );
+                                            }}
+                                          >
+                                            <strong>{item.code}</strong>
+                                            <span>{item.name}</span>
+                                          </button>
+                                        ))
+                                      ) : (
+                                        <p>No matching items found</p>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td>
                             <input
@@ -801,6 +899,7 @@ export function PurchasePage() {
               className="btn ghost"
               onClick={() => {
                 setPendingImport([]);
+                setManualItemSearch({});
                 setInputMode("manual");
                 setUploadStatus("");
                 setEdit(null);

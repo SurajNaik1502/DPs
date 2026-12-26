@@ -187,10 +187,12 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
     }
   };
 
-  const deleteComponent = async (recipe: Recipe) => {
+  const deleteRecipe = async (recipe: Recipe) => {
     if (
       !window.confirm(
-        `Delete component recipe "${recipe.name}" and all its batches?`,
+        recipe.kind === "sub"
+          ? `Delete component recipe "${recipe.name}" and all its batches?`
+          : `Delete menu recipe "${recipe.name}"? Its menu master will remain available.`,
       )
     )
       return;
@@ -200,9 +202,7 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
       setExpandedId((current) => (current === recipe.id ? null : current));
     } catch (error) {
       window.alert(
-        error instanceof Error
-          ? error.message
-          : "Failed to delete component recipe",
+        error instanceof Error ? error.message : "Failed to delete recipe",
       );
     }
   };
@@ -596,7 +596,31 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                               title="Delete component recipe"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                void deleteComponent(r);
+                                void deleteRecipe(r);
+                              }}
+                            >
+                              <svg
+                                aria-hidden="true"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.8"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              >
+                                <path d="M3 6h18M8 6V4h8v2m3 0-.9 14H5.9L5 6m4 4v6m6-6v6" />
+                              </svg>
+                            </button>
+                          )}
+                          {r.kind === "menu" && (
+                            <button
+                              type="button"
+                              className="recipe-delete-button"
+                              aria-label={`Delete menu recipe ${r.name}`}
+                              title="Delete menu recipe"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void deleteRecipe(r);
                               }}
                             >
                               <svg

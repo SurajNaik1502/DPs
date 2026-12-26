@@ -751,6 +751,47 @@ tr:hover td {
   margin: 0;
 }
 
+.manual-purchase-grid {
+  min-width: 1360px;
+  table-layout: fixed;
+}
+
+.manual-purchase-grid th:nth-child(1) {
+  width: 190px;
+}
+
+.manual-purchase-grid th:nth-child(2) {
+  width: 170px;
+}
+
+.manual-purchase-grid th:nth-child(3) {
+  width: 340px;
+}
+
+.manual-purchase-grid th:nth-child(4) {
+  width: 120px;
+}
+
+.manual-purchase-grid th:nth-child(5) {
+  width: 130px;
+}
+
+.manual-purchase-grid th:nth-child(6) {
+  width: 150px;
+}
+
+.manual-purchase-grid th:nth-child(7) {
+  width: 120px;
+}
+
+.manual-purchase-grid th:nth-child(8) {
+  width: 150px;
+}
+
+.manual-purchase-grid th:nth-child(9) {
+  width: 120px;
+}
+
 .purchase-grid th,
 .purchase-grid td {
   padding: 8px;
@@ -760,8 +801,63 @@ tr:hover td {
 .purchase-grid input,
 .purchase-grid select {
   width: 100%;
-  min-width: 92px;
-  padding: 7px;
+  min-width: 100px;
+  min-height: 42px;
+  padding: 9px 10px;
+  font-size: 14px;
+}
+
+.manual-purchase-grid .purchase-item-search {
+  min-width: 300px;
+}
+
+.purchase-item-picker {
+  min-width: 300px;
+}
+
+.purchase-item-suggestions {
+  display: grid;
+  max-height: 220px;
+  margin-top: 6px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 8px 20px rgba(36, 22, 15, 0.1);
+}
+
+.purchase-item-suggestions button {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid #f0e6d8;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+}
+
+.purchase-item-suggestions button:hover,
+.purchase-item-suggestions button[aria-selected="true"] {
+  background: #fbf6ee;
+}
+
+.purchase-item-suggestions button strong {
+  flex: 0 0 auto;
+  font-size: 12px;
+}
+
+.purchase-item-suggestions button span {
+  overflow-wrap: anywhere;
+}
+
+.purchase-item-suggestions p {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--ink-soft);
+  font-size: 13px;
 }
 
 .excel-upload-actions {
