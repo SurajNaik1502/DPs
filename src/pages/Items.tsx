@@ -11,6 +11,8 @@ import {
 } from "../store/db";
 import type { Item, ItemKind, Recipe } from "../types";
 
+type ItemSortColumn = "code" | "item" | "category" | "baseUnit" | "latestPrice";
+
 const empty = (): Item => ({
   id: "",
   code: "",
@@ -34,6 +36,8 @@ export function Items() {
     minPrice: "",
     maxPrice: "",
   });
+  const [sortColumn, setSortColumn] = useState<ItemSortColumn>("code");
+  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
   const [edit, setEdit] = useState<Item | null>(null);
   const [saving, setSaving] = useState(false);
   const [importModal, setImportModal] = useState(false);
@@ -54,19 +58,16 @@ export function Items() {
     const maxPrice =
       filters.maxPrice === "" ? null : Number(filters.maxPrice);
     const globalQuery = q.toLowerCase();
+    const latestPrices = new Map(
+      state.items.map((item) => [
+        item.id,
+        latestPurchaseRate(state, item.id) ?? 0,
+      ]),
+    );
 
     return [...state.items]
-      .sort((a, b) => {
-        const numA =
-          Number(String(a.code).replace(/^IRM-/, "")) ||
-          Number.MAX_SAFE_INTEGER;
-        const numB =
-          Number(String(b.code).replace(/^IRM-/, "")) ||
-          Number.MAX_SAFE_INTEGER;
-        return numA - numB || a.code.localeCompare(b.code);
-      })
       .filter((item) => {
-        const latestPrice = latestPurchaseRate(state, item.id) ?? 0;
+        const latestPrice = latestPrices.get(item.id) ?? 0;
         const globalMatch =
           !globalQuery ||
           `${item.name} ${item.code} ${item.category}`
@@ -90,11 +91,83 @@ export function Items() {
             !Number.isFinite(maxPrice) ||
             latestPrice <= maxPrice)
         );
+      })
+      .sort((left, right) => {
+        let comparison = 0;
+        if (sortColumn === "code") {
+          comparison = left.code.localeCompare(right.code, undefined, {
+            numeric: true,
+            sensitivity: "base",
+          });
+        } else if (sortColumn === "item") {
+          comparison =
+            left.name.localeCompare(right.name, undefined, {
+              sensitivity: "base",
+            }) || left.kind.localeCompare(right.kind);
+        } else if (sortColumn === "category") {
+          comparison = left.category.localeCompare(right.category, undefined, {
+            sensitivity: "base",
+          });
+        } else if (sortColumn === "baseUnit") {
+          comparison = unitCode(state, left.baseUnitId).localeCompare(
+            unitCode(state, right.baseUnitId),
+            undefined,
+            { numeric: true, sensitivity: "base" },
+          );
+        } else {
+          comparison =
+            (latestPrices.get(left.id) ?? 0) -
+            (latestPrices.get(right.id) ?? 0);
+        }
+
+        if (comparison === 0) {
+          comparison = left.code.localeCompare(right.code, undefined, {
+            numeric: true,
+            sensitivity: "base",
+          });
+        }
+        return sortDirection === "asc" ? comparison : -comparison;
       });
-  }, [state, q, filters]);
+  }, [state, q, filters, sortColumn, sortDirection]);
 
   const updateFilter = (key: keyof typeof filters, value: string) => {
     setFilters((current) => ({ ...current, [key]: value }));
+  };
+
+  const sortBy = (column: ItemSortColumn) => {
+    if (sortColumn === column) {
+      setSortDirection((current) => (current === "asc" ? "desc" : "asc"));
+      return;
+    }
+    setSortColumn(column);
+    setSortDirection("asc");
+  };
+
+  const sortHeader = (column: ItemSortColumn, label: string) => {
+    const selected = sortColumn === column;
+    return (
+      <th
+        className={column === "latestPrice" ? "num" : undefined}
+        aria-sort={
+          selected
+            ? sortDirection === "asc"
+              ? "ascending"
+              : "descending"
+            : "none"
+        }
+      >
+        <button
+          type="button"
+          className="item-sort-button"
+          onClick={() => sortBy(column)}
+        >
+          {label}
+          <span aria-hidden="true">
+            {selected ? (sortDirection === "asc" ? "↑" : "↓") : "↕"}
+          </span>
+        </button>
+      </th>
+    );
   };
 
   const persist = async (item: Item) => {
@@ -398,11 +471,11 @@ export function Items() {
         <table>
           <thead>
             <tr>
-              <th>Code</th>
-              <th>Item</th>
-              <th>Category</th>
-              <th>Base</th>
-              <th className="num">Latest price</th>
+              {sortHeader("code", "Code")}
+              {sortHeader("item", "Item")}
+              {sortHeader("category", "Category")}
+              {sortHeader("baseUnit", "Base")}
+              {sortHeader("latestPrice", "Latest price")}
               <th></th>
             </tr>
             <tr className="item-filter-row">
