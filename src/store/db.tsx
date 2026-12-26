@@ -302,6 +302,27 @@ export async function saveMenuToDb(menu: {
   return response.json();
 }
 
+export async function importMenusToDb(
+  menus: Array<{
+    name: string;
+    portionQty: number;
+    portionUnitId: string;
+    sellingPrice: number;
+  }>,
+) {
+  const response = await fetch(`${API_BASE}/api/menu/bulk`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ menus }),
+  });
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || "Failed to import menu items");
+  }
+  return response.json() as Promise<{ imported: number; menus: unknown[] }>;
+}
+
 export async function deleteMenuFromDb(code: string) {
   const response = await fetch(
     `${API_BASE}/api/menu/${encodeURIComponent(code)}`,

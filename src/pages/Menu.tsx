@@ -1,9 +1,22 @@
 import { Fragment, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import * as XLSX from "xlsx";
 import { Modal } from "../components/Modal";
 import { fmtMoney } from "../lib/units";
-import { deleteMenuFromDb, saveMenuToDb, useStore } from "../store/db";
+import {
+  deleteMenuFromDb,
+  importMenusToDb,
+  saveMenuToDb,
+  useStore,
+} from "../store/db";
 import type { MenuItem } from "../types";
+
+type MenuImportRow = {
+  name: string;
+  portionQty: number;
+  portionUnitId: string;
+  sellingPrice: number;
+};
 
 const empty = (): MenuItem => ({
   id: "",
@@ -23,6 +36,9 @@ export function Menu() {
   const [q, setQ] = useState("");
   const [edit, setEdit] = useState<MenuItem | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [pendingMenus, setPendingMenus] = useState<MenuImportRow[]>([]);
+  const [menuImportStatus, setMenuImportStatus] = useState("");
+  const [menuImporting, setMenuImporting] = useState(false);
   const selected = state.menu.find((menu) => menu.id === selectedId) ?? null;
 
   const rows = useMemo(
@@ -96,6 +112,155 @@ export function Menu() {
     }
   };
 
+  const downloadMenuTemplate = () => {
+    const workbook = XLSX.utils.book_new();
+    const menuSheet = XLSX.utils.aoa_to_sheet([
+      ["Menu name", "Portion qty", "Portion unit", "Selling price"],
+    ]);
+    menuSheet["!cols"] = [
+      { wch: 32 },
+      { wch: 14 },
+      { wch: 18 },
+      { wch: 16 },
+    ];
+    const unitSheet = XLSX.utils.aoa_to_sheet([
+      ["Unit Code", "Unit Name"],
+      ...state.units.map((unit) => [unit.code, unit.name]),
+    ]);
+    unitSheet["!cols"] = [{ wch: 16 }, { wch: 24 }];
+
+    XLSX.utils.book_append_sheet(workbook, menuSheet, "Menu Master");
+    XLSX.utils.book_append_sheet(workbook, unitSheet, "Portion Units");
+    XLSX.writeFile(workbook, "menu-master-import-template.xlsx");
+  };
+
+  const uploadMenuExcel = (file: File) => {
+    setMenuImporting(true);
+    setPendingMenus([]);
+    setMenuImportStatus("");
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const bytes = new Uint8Array(event.target?.result as ArrayBuffer);
+        const workbook = XLSX.read(bytes, { type: "array" });
+        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+        if (!sheet) throw new Error("The Excel file has no worksheets");
+
+        const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+          defval: "",
+        });
+        if (rows.length === 0) throw new Error("The Excel worksheet is empty");
+
+        const normalizedKey = (value: unknown) =>
+          String(value ?? "")
+            .toLowerCase()
+            .replace(/[^a-z0-9]/g, "");
+        const getValue = (row: Record<string, unknown>, names: string[]) => {
+          const wanted = names.map(normalizedKey);
+          const entry = Object.entries(row).find(([key]) =>
+            wanted.includes(normalizedKey(key)),
+          );
+          return entry?.[1] ?? "";
+        };
+        const parsed: MenuImportRow[] = [];
+        const errors: string[] = [];
+        const seenNames = new Set(
+          state.menu.map((menu) => menu.name.trim().toLowerCase()),
+        );
+
+        rows.forEach((row, index) => {
+          const rowNumber = index + 2;
+          const name = String(getValue(row, ["Menu name"])).trim();
+          const portionQty = Number(getValue(row, ["Portion qty"]));
+          const rawPrice = getValue(row, ["Selling price"]);
+          const sellingPrice =
+            String(rawPrice).trim() === "" ? 0 : Number(rawPrice);
+          const unitValue = String(getValue(row, ["Portion unit"])).trim();
+          const unitKey = normalizedKey(unitValue);
+          const unit = state.units.find(
+            (candidate) =>
+              normalizedKey(candidate.code) === unitKey ||
+              normalizedKey(candidate.name) === unitKey ||
+              normalizedKey(candidate.id) === unitKey,
+          );
+          let valid = true;
+
+          if (!name) {
+            errors.push(`Row ${rowNumber}: Menu name is required`);
+            valid = false;
+          } else if (seenNames.has(name.toLowerCase())) {
+            errors.push(`Row ${rowNumber}: Menu name "${name}" already exists or is duplicated`);
+            valid = false;
+          } else {
+            seenNames.add(name.toLowerCase());
+          }
+          if (!Number.isFinite(portionQty) || !(portionQty > 0)) {
+            errors.push(`Row ${rowNumber}: Portion qty must be greater than zero`);
+            valid = false;
+          }
+          if (!unit) {
+            errors.push(`Row ${rowNumber}: Unknown portion unit "${unitValue}"`);
+            valid = false;
+          }
+          if (!Number.isFinite(sellingPrice) || sellingPrice < 0) {
+            errors.push(`Row ${rowNumber}: Selling price must be zero or greater`);
+            valid = false;
+          }
+
+          if (valid && unit) {
+            parsed.push({
+              name,
+              portionQty,
+              portionUnitId: unit.id,
+              sellingPrice,
+            });
+          }
+        });
+
+        if (errors.length > 0) throw new Error(errors.slice(0, 5).join(" • "));
+        setPendingMenus(parsed);
+        setMenuImportStatus(
+          `Parsed ${parsed.length} menu row(s). Review below, then import.`,
+        );
+      } catch (error) {
+        setMenuImportStatus(
+          error instanceof Error ? error.message : "Failed to read Excel file",
+        );
+      } finally {
+        setMenuImporting(false);
+      }
+    };
+    reader.onerror = () => {
+      setMenuImporting(false);
+      setMenuImportStatus("Could not read the selected Excel file");
+    };
+    reader.readAsArrayBuffer(file);
+  };
+
+  const saveImportedMenus = async () => {
+    if (pendingMenus.length === 0) {
+      setMenuImportStatus("Choose an Excel file and review its rows first");
+      return;
+    }
+
+    try {
+      setMenuImporting(true);
+      setMenuImportStatus("");
+      const result = await importMenusToDb(pendingMenus);
+      await refreshFromDb();
+      setEdit(null);
+      setPendingMenus([]);
+      window.alert(`Imported ${result.imported} menu item(s) successfully`);
+    } catch (error) {
+      setMenuImportStatus(
+        error instanceof Error ? error.message : "Failed to import menu items",
+      );
+    } finally {
+      setMenuImporting(false);
+    }
+  };
+
   return (
     <div>
       <div className="page-head">
@@ -108,14 +273,16 @@ export function Menu() {
         {user?.role !== "kitchen" && (
           <button
             className="btn"
-            onClick={() =>
+            onClick={() => {
+              setPendingMenus([]);
+              setMenuImportStatus("");
               setEdit({
                 ...empty(),
                 portionUnitId:
                   state.units.find((unit) => unit.code === "PLT")?.id ??
                   "u-plate",
-              })
-            }
+              });
+            }}
           >
             New menu item
           </button>
@@ -382,81 +549,183 @@ export function Menu() {
 
       {edit && (
         <Modal
-          title={edit.id ? "Edit menu" : "New menu"}
-          onClose={() => setEdit(null)}
+          title={
+            edit.id
+              ? "Edit menu"
+              : pendingMenus.length > 0
+                ? "Import menus — review before saving"
+                : "New menu"
+          }
+          onClose={() => {
+            setPendingMenus([]);
+            setMenuImportStatus("");
+            setEdit(null);
+          }}
         >
-          <div className="form-grid">
-            <div>
-              <label>Code</label>
-              <input
-                value={edit.code}
-                placeholder={edit.id ? "" : "Generated automatically"}
-                readOnly
-              />
+          {!edit.id && (
+            <div className="excel-upload-panel">
+              <div>
+                <strong>Import menu master from Excel</strong>
+                <p className="muted">
+                  Columns: Menu name, Portion qty, Portion unit, Selling price.
+                  Portion unit accepts a unit code or name.
+                </p>
+              </div>
+              <div className="excel-upload-actions">
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={downloadMenuTemplate}
+                >
+                  Download template
+                </button>
+                <label className="btn file-upload">
+                  {menuImporting ? "Please wait..." : "Choose Excel file"}
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls"
+                    disabled={menuImporting}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      event.currentTarget.value = "";
+                      if (file) uploadMenuExcel(file);
+                    }}
+                  />
+                </label>
+              </div>
             </div>
-            <div>
-              <label>Name</label>
-              <input
-                value={edit.name}
-                onChange={(e) => setEdit({ ...edit, name: e.target.value })}
-              />
+          )}
+
+          {pendingMenus.length === 0 ? (
+            <div className="form-grid">
+              <div>
+                <label>Code</label>
+                <input
+                  value={edit.code}
+                  placeholder={edit.id ? "" : "Generated automatically"}
+                  readOnly
+                />
+              </div>
+              <div>
+                <label>Name</label>
+                <input
+                  value={edit.name}
+                  onChange={(e) => setEdit({ ...edit, name: e.target.value })}
+                />
+              </div>
+              <div>
+                <label>Portion qty</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={edit.portionQty}
+                  onChange={(e) =>
+                    setEdit({
+                      ...edit,
+                      portionQty: Number(e.target.value || 0),
+                    })
+                  }
+                />
+              </div>
+              <div>
+                <label>Portion unit</label>
+                <select
+                  value={edit.portionUnitId}
+                  onChange={(e) =>
+                    setEdit({ ...edit, portionUnitId: e.target.value })
+                  }
+                >
+                  {state.units.map((unit) => (
+                    <option key={unit.id} value={unit.id}>
+                      {unit.code} — {unit.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label>Selling price</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={edit.sellingPrice}
+                  onChange={(e) =>
+                    setEdit({
+                      ...edit,
+                      sellingPrice: Number(e.target.value || 0),
+                    })
+                  }
+                />
+              </div>
             </div>
-            <div>
-              <label>Portion qty</label>
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                value={edit.portionQty}
-                onChange={(e) =>
-                  setEdit({ ...edit, portionQty: Number(e.target.value || 0) })
-                }
-              />
+          ) : (
+            <div className="purchase-grid-wrap">
+              <div className="purchase-grid-actions">
+                <strong>Menu import review</strong>
+                <span className="muted">{pendingMenus.length} row(s)</span>
+              </div>
+              <table className="purchase-grid">
+                <thead>
+                  <tr>
+                    <th>Menu name</th>
+                    <th>Portion qty</th>
+                    <th>Portion unit</th>
+                    <th>Selling price</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pendingMenus.map((menu, index) => {
+                    const unit = state.units.find(
+                      (candidate) => candidate.id === menu.portionUnitId,
+                    );
+                    return (
+                      <tr key={`${menu.name}-${index}`}>
+                        <td>{menu.name}</td>
+                        <td>{menu.portionQty}</td>
+                        <td>{unit?.code ?? menu.portionUnitId}</td>
+                        <td>{fmtMoney(menu.sellingPrice)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-            <div>
-              <label>Portion unit</label>
-              <select
-                value={edit.portionUnitId}
-                onChange={(e) =>
-                  setEdit({ ...edit, portionUnitId: e.target.value })
-                }
-              >
-                {state.units.map((unit) => (
-                  <option key={unit.id} value={unit.id}>
-                    {unit.code} — {unit.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label>Selling price</label>
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                value={edit.sellingPrice}
-                onChange={(e) =>
-                  setEdit({
-                    ...edit,
-                    sellingPrice: Number(e.target.value || 0),
-                  })
-                }
-              />
-            </div>
-          </div>
+          )}
+
+          {menuImportStatus && (
+            <p className="upload-status">{menuImportStatus}</p>
+          )}
 
           <div className="modal-actions">
-            <button className="btn ghost" onClick={() => setEdit(null)}>
-              Cancel
-            </button>
             <button
-              className="btn"
+              className="btn ghost"
               onClick={() => {
-                void persist(edit);
+                setPendingMenus([]);
+                setMenuImportStatus("");
+                setEdit(null);
               }}
             >
-              Save menu
+              Cancel
             </button>
+            {pendingMenus.length > 0 ? (
+              <button
+                className="btn"
+                onClick={() => void saveImportedMenus()}
+                disabled={menuImporting}
+              >
+                {menuImporting ? "Importing..." : "Import menus"}
+              </button>
+            ) : (
+              <button
+                className="btn"
+                onClick={() => {
+                  void persist(edit);
+                }}
+              >
+                Save menu
+              </button>
+            )}
           </div>
         </Modal>
       )}
