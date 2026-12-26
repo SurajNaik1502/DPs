@@ -228,6 +228,38 @@ export function Items() {
     XLSX.writeFile(workbook, "item-master-import-template.xlsx");
   };
 
+  const exportItemsExcel = () => {
+    const sheet = XLSX.utils.aoa_to_sheet([
+      [
+        "ID",
+        "Code",
+        "Name",
+        "Kind",
+        "Category",
+        "Base Unit",
+        "Purchase Unit",
+        "Minimum Stock",
+        "Active",
+        "Latest Purchase Rate",
+      ],
+      ...state.items.map((item) => [
+        item.id,
+        item.code,
+        item.name,
+        item.kind,
+        item.category,
+        unitCode(state, item.baseUnitId),
+        unitCode(state, item.purchaseUnitId),
+        item.minStock,
+        item.active,
+        latestPurchaseRate(state, item.id) ?? "",
+      ]),
+    ]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, "Items");
+    XLSX.writeFile(workbook, "item-master-export.xlsx");
+  };
+
   const uploadItemsExcel = (file: File) => {
     setImporting(true);
     setImportStatus("");
@@ -432,24 +464,33 @@ export function Items() {
             costing.
           </p>
         </div>
-        {user?.role !== "kitchen" && (
-          <div className="item-page-actions">
-            <button
-              type="button"
-              className="btn ghost"
-              onClick={() => {
-                setPendingItems([]);
-                setImportStatus("");
-                setImportModal(true);
-              }}
-            >
-              Import Excel
-            </button>
-            <button className="btn" onClick={() => setEdit(empty())}>
-              New item
-            </button>
-          </div>
-        )}
+        <div className="item-page-actions">
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={exportItemsExcel}
+          >
+            Export Excel
+          </button>
+          {user?.role !== "kitchen" && (
+            <>
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => {
+                  setPendingItems([]);
+                  setImportStatus("");
+                  setImportModal(true);
+                }}
+              >
+                Import Excel
+              </button>
+              <button className="btn" onClick={() => setEdit(empty())}>
+                New item
+              </button>
+            </>
+          )}
+        </div>
       </div>
       <div className="card">
         <div className="toolbar">

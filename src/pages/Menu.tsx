@@ -134,6 +134,61 @@ export function Menu() {
     XLSX.writeFile(workbook, "menu-master-import-template.xlsx");
   };
 
+  const exportMenuMasterExcel = () => {
+    const menuSheet = XLSX.utils.aoa_to_sheet([
+      [
+        "ID",
+        "Code",
+        "Name",
+        "Portion Quantity",
+        "Portion Unit",
+        "Selling Price",
+        "Active",
+        "Recipe Code",
+        "Recipe Name",
+      ],
+      ...state.menu.map((menu) => {
+        const unit = state.units.find(
+          (candidate) => candidate.id === menu.portionUnitId,
+        );
+        const recipe = state.recipes.find(
+          (candidate) => candidate.id === menu.recipeId,
+        );
+        return [
+          menu.id,
+          menu.code,
+          menu.name,
+          menu.portionQty,
+          unit?.code ?? menu.portionUnitId,
+          menu.sellingPrice,
+          menu.active,
+          recipe?.code ?? menu.recipeId,
+          recipe?.name ?? "",
+        ];
+      }),
+    ]);
+    const priceHistorySheet = XLSX.utils.aoa_to_sheet([
+      ["Menu Code", "Menu Name", "History ID", "Price", "Changed At"],
+      ...state.menu.flatMap((menu) =>
+        (menu.priceHistory ?? []).map((entry) => [
+          menu.code,
+          menu.name,
+          entry.id,
+          entry.price,
+          entry.changedAt,
+        ]),
+      ),
+    ]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, menuSheet, "Menu Master");
+    XLSX.utils.book_append_sheet(
+      workbook,
+      priceHistorySheet,
+      "Price History",
+    );
+    XLSX.writeFile(workbook, "menu-master-export.xlsx");
+  };
+
   const uploadMenuExcel = (file: File) => {
     setMenuImporting(true);
     setPendingMenus([]);
@@ -270,23 +325,32 @@ export function Menu() {
             Selling price management and menu price history.
           </p>
         </div>
-        {user?.role !== "kitchen" && (
+        <div className="item-page-actions">
           <button
-            className="btn"
-            onClick={() => {
-              setPendingMenus([]);
-              setMenuImportStatus("");
-              setEdit({
-                ...empty(),
-                portionUnitId:
-                  state.units.find((unit) => unit.code === "PLT")?.id ??
-                  "u-plate",
-              });
-            }}
+            type="button"
+            className="btn ghost"
+            onClick={exportMenuMasterExcel}
           >
-            New menu item
+            Export Excel
           </button>
-        )}
+          {user?.role !== "kitchen" && (
+            <button
+              className="btn"
+              onClick={() => {
+                setPendingMenus([]);
+                setMenuImportStatus("");
+                setEdit({
+                  ...empty(),
+                  portionUnitId:
+                    state.units.find((unit) => unit.code === "PLT")?.id ??
+                    "u-plate",
+                });
+              }}
+            >
+              New menu item
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="dash-split">

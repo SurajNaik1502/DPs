@@ -360,6 +360,49 @@ export function PurchasePage() {
     XLSX.writeFile(workbook, "purchase-import-template.xlsx");
   };
 
+  const exportPurchasesExcel = () => {
+    const sheet = XLSX.utils.aoa_to_sheet([
+      [
+        "ID",
+        "Batch No",
+        "Date",
+        "Supplier",
+        "Item Code",
+        "Item Name",
+        "Quantity",
+        "Unit",
+        "Rate",
+        "Tax %",
+        "Freight",
+        "Landed Cost",
+        "Created By",
+      ],
+      ...state.purchases.map((purchase) => {
+        const item = state.items.find(
+          (candidate) => candidate.id === purchase.itemId,
+        );
+        return [
+          purchase.id,
+          purchase.batchNo,
+          purchase.date,
+          purchase.supplier,
+          item?.code ?? purchase.itemId,
+          item?.name ?? "",
+          purchase.qty,
+          unitCode(state, purchase.unitId),
+          purchase.rate,
+          purchase.taxPct,
+          purchase.freight,
+          landedCost(purchase),
+          purchase.createdBy,
+        ];
+      }),
+    ]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, "Purchases");
+    XLSX.writeFile(workbook, "purchase-data-export.xlsx");
+  };
+
   return (
     <div>
       <div className="page-head">
@@ -369,31 +412,40 @@ export function PurchasePage() {
             Batch-wise inward. Landed cost = qty × rate + tax + freight.
           </p>
         </div>
-        <button
-          className="btn"
-          onClick={() => {
-            setPendingImport([]);
-            setManualItemSearch({});
-            setActiveManualItemRow(null);
-            setInputMode(null);
-            setUploadStatus("");
-            setEdit({
-              id: "",
-              batchNo: "",
-              date: new Date().toISOString().slice(0, 10),
-              supplier: "",
-              itemId: "",
-              qty: 1,
-              unitId: state.items[0]?.purchaseUnitId ?? "u-kg",
-              rate: 0,
-              taxPct: 5,
-              freight: 0,
-              createdBy: user?.id ?? "",
-            });
-          }}
-        >
-          New purchase
-        </button>
+        <div className="item-page-actions">
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={exportPurchasesExcel}
+          >
+            Export Excel
+          </button>
+          <button
+            className="btn"
+            onClick={() => {
+              setPendingImport([]);
+              setManualItemSearch({});
+              setActiveManualItemRow(null);
+              setInputMode(null);
+              setUploadStatus("");
+              setEdit({
+                id: "",
+                batchNo: "",
+                date: new Date().toISOString().slice(0, 10),
+                supplier: "",
+                itemId: "",
+                qty: 1,
+                unitId: state.items[0]?.purchaseUnitId ?? "u-kg",
+                rate: 0,
+                taxPct: 5,
+                freight: 0,
+                createdBy: user?.id ?? "",
+              });
+            }}
+          >
+            New purchase
+          </button>
+        </div>
       </div>
       <div className="card">
         <div className="toolbar">
