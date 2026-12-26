@@ -9,7 +9,13 @@ export function landedCost(p: Purchase) {
 export function itemPurchases(state: AppState, itemId: string) {
   return state.purchases
     .filter((p) => p.itemId === itemId)
-    .sort((a, b) => a.date.localeCompare(b.date));
+    .sort((a, b) => {
+      const byDate = a.date.localeCompare(b.date);
+      if (byDate !== 0) return byDate;
+      return String(a.id).localeCompare(String(b.id), undefined, {
+        numeric: true,
+      });
+    });
 }
 
 export interface BatchCostRow {

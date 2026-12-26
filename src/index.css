@@ -846,6 +846,16 @@ tr:hover td {
   min-width: 300px;
 }
 
+.recipe-autocomplete {
+  width: 100%;
+  min-width: 0;
+}
+
+.recipe-autocomplete > input {
+  width: 100%;
+  min-width: 0;
+}
+
 .purchase-item-suggestions {
   display: grid;
   max-height: 220px;
@@ -925,6 +935,24 @@ tr:hover td {
   width: 100%;
   min-width: 0;
   padding: 7px;
+  font-size: 12px;
+}
+
+.item-sort-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.item-sort-button span {
+  color: var(--ink-soft);
   font-size: 12px;
 }
 

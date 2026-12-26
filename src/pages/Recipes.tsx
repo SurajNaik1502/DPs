@@ -68,6 +68,11 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState("");
   const [edit, setEdit] = useState<Recipe | null>(null);
+  const [menuMasterSearch, setMenuMasterSearch] = useState<string | null>(null);
+  const [itemSearch, setItemSearch] = useState<Record<string, string>>({});
+  const [activeAutocomplete, setActiveAutocomplete] = useState<string | null>(
+    null,
+  );
   const [editingBatchId, setEditingBatchId] = useState<string | null>(null);
   const [batchPrepDate, setBatchPrepDate] = useState(() =>
     localDateTimeValue(),
@@ -90,6 +95,9 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
     }>
   >([]);
 
+  const normalizeAutocomplete = (value: string) =>
+    value.toLocaleLowerCase().replace(/[^a-z0-9]/g, "");
+
   useEffect(() => {
     const menuMasterId = (location.state as { menuMasterId?: string } | null)
       ?.menuMasterId;
@@ -101,6 +109,9 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
     const existingRecipe = state.recipes.find(
       (recipe) => recipe.kind === "menu" && recipe.code === master.recipeId,
     );
+    setMenuMasterSearch(null);
+    setItemSearch({});
+    setActiveAutocomplete(null);
     setEdit(
       existingRecipe
         ? { ...structuredClone(existingRecipe), menuMasterId: master.id }
@@ -179,6 +190,9 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
       }
       await refreshFromDb();
       setEdit(null);
+      setMenuMasterSearch(null);
+      setItemSearch({});
+      setActiveAutocomplete(null);
       setEditingBatchId(null);
     } catch (error) {
       window.alert(
@@ -425,8 +439,31 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
   const startNewRecipe = () => {
     setEditingBatchId(null);
     setBatchPrepDate(localDateTimeValue());
+    setMenuMasterSearch(null);
+    setItemSearch({});
+    setActiveAutocomplete(null);
     setEdit(blankRecipe(kind));
   };
+
+  const menuMasterOptions = state.menu.filter(
+    (item) => !item.recipeId || item.recipeId === edit?.code,
+  );
+  const selectedMenuMaster = state.menu.find(
+    (item) => item.id === edit?.menuMasterId,
+  );
+  const menuMasterValue =
+    menuMasterSearch ??
+    (selectedMenuMaster
+      ? `${selectedMenuMaster.code} — ${selectedMenuMaster.name}`
+      : "");
+  const menuMasterQuery = normalizeAutocomplete(menuMasterValue);
+  const matchingMenuMasters = menuMasterOptions.filter((item) =>
+    menuMasterQuery
+      ? normalizeAutocomplete(`${item.code} ${item.name}`).includes(
+          menuMasterQuery,
+        )
+      : true,
+  );
 
   return (
     <div>
@@ -512,25 +549,19 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                   latestBatch && r.kind === "sub"
                     ? recipeCost(state, latestBatchRecipe).total
                     : recipeCost(state, r).total;
-                const latestBatchCost =
-                  latestBatch?.batchCost ?? calculatedLatestBatchCost;
+                const latestBatchCost = calculatedLatestBatchCost;
 
                 const latestPerKg =
                   latestBatch && r.kind === "sub"
                     ? (() => {
-                        return (
-                          latestBatch.costPerKg ??
-                          (() => {
-                            const kgValue = convertToKg(
-                              state,
-                              latestBatch.qty,
-                              latestBatch.unitId,
-                            );
-                            return kgValue && kgValue > 0
-                              ? latestBatchCost / kgValue
-                              : kg.perKg;
-                          })()
+                        const kgValue = convertToKg(
+                          state,
+                          latestBatch.qty,
+                          latestBatch.unitId,
                         );
+                        return kgValue && kgValue > 0
+                          ? latestBatchCost / kgValue
+                          : kg.perKg;
                       })()
                     : kg.perKg;
                 const latestPerKgEstimated = Boolean(
@@ -577,6 +608,9 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setEditingBatchId(null);
+                                setMenuMasterSearch(null);
+                                setItemSearch({});
+                                setActiveAutocomplete(null);
                                 setEdit({
                                   ...structuredClone(r),
                                   menuMasterId:
@@ -686,16 +720,14 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                                       state,
                                       batchRecipe,
                                     ).total;
-                                    const batchCost =
-                                      batch.batchCost ?? calculatedCost;
+                                    const batchCost = calculatedCost;
                                     const kg = convertToKg(
                                       state,
                                       batch.qty,
                                       batch.unitId,
                                     );
                                     const batchPerKg =
-                                      batch.costPerKg ??
-                                      (kg && kg > 0 ? batchCost / kg : null);
+                                      kg && kg > 0 ? batchCost / kg : null;
                                     const batchPerKgEstimated =
                                       usesEstimatedKgConversion(
                                         state,
@@ -759,6 +791,9 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                                                   batch.madeAt,
                                                 ),
                                               );
+                                              setMenuMasterSearch(null);
+                                              setItemSearch({});
+                                              setActiveAutocomplete(null);
                                               setEdit({
                                                 ...structuredClone(r),
                                                 yieldQty: batch.qty,
@@ -848,7 +883,12 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                   ? "New batch for component recipe"
                   : "New recipe"
           }
-          onClose={() => setEdit(null)}
+          onClose={() => {
+            setMenuMasterSearch(null);
+            setItemSearch({});
+            setActiveAutocomplete(null);
+            setEdit(null);
+          }}
         >
           {matchingComponent && (
             <p className="muted">
@@ -868,34 +908,88 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
               </div>
             )}
             {edit.kind === "menu" && (
-              <div>
-                <label>Menu master (ID)</label>
-                <select
-                  value={edit.menuMasterId ?? ""}
+              <div
+                className="recipe-autocomplete"
+                onBlur={(event) => {
+                  const nextTarget = event.relatedTarget;
+                  if (
+                    !(nextTarget instanceof Node) ||
+                    !event.currentTarget.contains(nextTarget)
+                  ) {
+                    setActiveAutocomplete(null);
+                  }
+                }}
+              >
+                <label>Menu master</label>
+                <input
+                  type="search"
+                  autoComplete="off"
+                  placeholder="Type or select a menu master"
+                  aria-label="Search menu master"
+                  aria-autocomplete="list"
+                  aria-expanded={activeAutocomplete === "menu-master"}
+                  aria-controls="recipe-menu-master-options"
+                  value={menuMasterValue}
                   disabled={Boolean(edit.id)}
-                  onChange={(e) => {
-                    const menu = state.menu.find(
-                      (item) => item.id === e.target.value,
+                  onFocus={() => setActiveAutocomplete("menu-master")}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    const query = normalizeAutocomplete(value);
+                    const menu = menuMasterOptions.find((item) =>
+                      [
+                        item.code,
+                        item.name,
+                        `${item.code} ${item.name}`,
+                      ].some(
+                        (candidate) =>
+                          normalizeAutocomplete(candidate) === query,
+                      ),
                     );
+                    setMenuMasterSearch(menu ? null : value);
+                    setActiveAutocomplete(menu ? null : "menu-master");
                     setEdit({
                       ...edit,
-                      menuMasterId: e.target.value,
+                      menuMasterId: menu?.id ?? "",
                       code: menu?.code ?? "",
-                      name: edit.name || menu?.name || "",
+                      name: menu?.name ?? "",
                     });
                   }}
-                >
-                  <option value="">Select menu master</option>
-                  {state.menu
-                    .filter(
-                      (item) => !item.recipeId || item.recipeId === edit.code,
-                    )
-                    .map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.code} — {item.name}
-                      </option>
-                    ))}
-                </select>
+                />
+                {activeAutocomplete === "menu-master" && (
+                  <div
+                    id="recipe-menu-master-options"
+                    className="purchase-item-suggestions"
+                    role="listbox"
+                    aria-label="Matching menu masters"
+                  >
+                    {matchingMenuMasters.length > 0 ? (
+                      matchingMenuMasters.slice(0, 30).map((menu) => (
+                        <button
+                          key={menu.id}
+                          type="button"
+                          role="option"
+                          aria-selected={menu.id === edit.menuMasterId}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => {
+                            setMenuMasterSearch(null);
+                            setActiveAutocomplete(null);
+                            setEdit({
+                              ...edit,
+                              menuMasterId: menu.id,
+                              code: menu.code,
+                              name: menu.name,
+                            });
+                          }}
+                        >
+                          <strong>{menu.code}</strong>
+                          <span>{menu.name}</span>
+                        </button>
+                      ))
+                    ) : (
+                      <p>No matching menu masters found</p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
             {edit.kind === "menu" && (
@@ -983,30 +1077,156 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                     source: e.target.value as RecipeLine["source"],
                     refId: "",
                   };
+                  setItemSearch((current) => {
+                    const next = { ...current };
+                    delete next[line.id];
+                    return next;
+                  });
+                  setActiveAutocomplete((current) =>
+                    current === line.id ? null : current,
+                  );
                   setEdit({ ...edit, lines });
                 }}
               >
                 <option value="item">Item</option>
                 <option value="recipe">Component recipe</option>
               </select>
-              <select
-                value={line.refId}
-                onChange={(e) => {
-                  const lines = [...edit.lines];
-                  lines[idx] = { ...line, refId: e.target.value };
-                  setEdit({ ...edit, lines });
-                }}
-              >
-                <option value="">Select</option>
-                {(line.source === "item"
-                  ? state.items
-                  : state.recipes.filter((r) => r.id !== edit.id)
-                ).map((x) => (
-                  <option key={x.id} value={x.id}>
-                    {x.name}
-                  </option>
-                ))}
-              </select>
+              {line.source === "item" ? (
+                (() => {
+                  const selectedItem = state.items.find(
+                    (item) => item.id === line.refId,
+                  );
+                  const searchText =
+                    itemSearch[line.id] ?? selectedItem?.name ?? "";
+                  const query = normalizeAutocomplete(searchText);
+                  const matchingItems = state.items.filter((item) =>
+                    query
+                      ? normalizeAutocomplete(`${item.code} ${item.name}`).includes(
+                          query,
+                        )
+                      : true,
+                  );
+                  const suggestionsId = `recipe-item-options-${line.id}`;
+
+                  return (
+                    <div
+                      className="recipe-autocomplete"
+                      onBlur={(event) => {
+                        const nextTarget = event.relatedTarget;
+                        if (
+                          !(nextTarget instanceof Node) ||
+                          !event.currentTarget.contains(nextTarget)
+                        ) {
+                          setActiveAutocomplete(null);
+                        }
+                      }}
+                    >
+                      <input
+                        type="search"
+                        autoComplete="off"
+                        placeholder="Type or select an item"
+                        aria-label={`Search item for recipe line ${idx + 1}`}
+                        aria-autocomplete="list"
+                        aria-expanded={activeAutocomplete === line.id}
+                        aria-controls={suggestionsId}
+                        value={searchText}
+                        onFocus={() => setActiveAutocomplete(line.id)}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          const normalizedValue =
+                            normalizeAutocomplete(value);
+                          const item = state.items.find((candidate) =>
+                            [
+                              candidate.code,
+                              candidate.name,
+                              `${candidate.code} ${candidate.name}`,
+                            ].some(
+                              (candidateValue) =>
+                                normalizeAutocomplete(candidateValue) ===
+                                normalizedValue,
+                            ),
+                          );
+
+                          if (item) {
+                            setItemSearch((current) => {
+                              const next = { ...current };
+                              delete next[line.id];
+                              return next;
+                            });
+                            setActiveAutocomplete(null);
+                          } else {
+                            setItemSearch((current) => ({
+                              ...current,
+                              [line.id]: value,
+                            }));
+                            setActiveAutocomplete(line.id);
+                          }
+
+                          const lines = [...edit.lines];
+                          lines[idx] = { ...line, refId: item?.id ?? "" };
+                          setEdit({ ...edit, lines });
+                        }}
+                      />
+                      {activeAutocomplete === line.id && (
+                        <div
+                          id={suggestionsId}
+                          className="purchase-item-suggestions"
+                          role="listbox"
+                          aria-label="Matching items"
+                        >
+                          {matchingItems.length > 0 ? (
+                            matchingItems.slice(0, 30).map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                role="option"
+                                aria-selected={item.id === line.refId}
+                                onMouseDown={(event) =>
+                                  event.preventDefault()
+                                }
+                                onClick={() => {
+                                  setItemSearch((current) => {
+                                    const next = { ...current };
+                                    delete next[line.id];
+                                    return next;
+                                  });
+                                  setActiveAutocomplete(null);
+                                  const lines = [...edit.lines];
+                                  lines[idx] = { ...line, refId: item.id };
+                                  setEdit({ ...edit, lines });
+                                }}
+                              >
+                                <strong>{item.code}</strong>
+                                <span>{item.name}</span>
+                              </button>
+                            ))
+                          ) : (
+                            <p>No matching items found</p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()
+              ) : (
+                <select
+                  value={line.refId}
+                  onChange={(e) => {
+                    const lines = [...edit.lines];
+                    lines[idx] = { ...line, refId: e.target.value };
+                    setEdit({ ...edit, lines });
+                  }}
+                >
+                  <option value="">Select component recipe</option>
+                  {state.recipes
+                    .filter((recipe) => recipe.id !== edit.id)
+                    .map((recipe) => (
+                      <option key={recipe.id} value={recipe.id}>
+                        {recipe.name}
+                      </option>
+                    ))}
+                </select>
+              )}
               <input
                 type="number"
                 step="any"
@@ -1033,12 +1253,20 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
               </select>
               <button
                 className="btn ghost small"
-                onClick={() =>
+                onClick={() => {
+                  setItemSearch((current) => {
+                    const next = { ...current };
+                    delete next[line.id];
+                    return next;
+                  });
+                  setActiveAutocomplete((current) =>
+                    current === line.id ? null : current,
+                  );
                   setEdit({
                     ...edit,
                     lines: edit.lines.filter((l) => l.id !== line.id),
-                  })
-                }
+                  });
+                }}
               >
                 ×
               </button>
@@ -1058,6 +1286,9 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
               onClick={() => {
                 setEdit(null);
                 setEditingBatchId(null);
+                setMenuMasterSearch(null);
+                setItemSearch({});
+                setActiveAutocomplete(null);
               }}
             >
               Cancel

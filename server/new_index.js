@@ -522,6 +522,9 @@ app.post('/api/purchases', async (req, res) => {
 app.put('/api/purchases/:id', async (req, res) => {
     try {
         const p = req.body;
+        const itemCode = p.itemCode || p.itemId;
+        const unitCode = normalizeUnitCode(p.unitCode || p.unitId || 'KG');
+        if (!itemCode) throw new Error('Item was not found in Item Master');
         const result = await pool.query(`
       UPDATE purchase SET purchase_date=$2, item_code=$3, quantity=$4, unit_code=$5, rate=$6
       WHERE purchase_id=$1
