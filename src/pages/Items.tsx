@@ -9,7 +9,7 @@ import {
   saveItemToDb,
   useStore,
 } from "../store/db";
-import type { Item, ItemKind } from "../types";
+import type { Item, ItemKind, Recipe } from "../types";
 
 const empty = (): Item => ({
   id: "",
@@ -26,6 +26,14 @@ const empty = (): Item => ({
 export function Items() {
   const { state, user, refreshFromDb } = useStore();
   const [q, setQ] = useState("");
+  const [filters, setFilters] = useState({
+    code: "",
+    item: "",
+    category: "",
+    baseUnit: "",
+    minPrice: "",
+    maxPrice: "",
+  });
   const [edit, setEdit] = useState<Item | null>(null);
   const [saving, setSaving] = useState(false);
   const [importModal, setImportModal] = useState(false);
@@ -40,26 +48,54 @@ export function Items() {
       isActive: boolean;
     }>
   >([]);
-  const rows = useMemo(
-    () =>
-      [...state.items]
-        .sort((a, b) => {
-          const numA =
-            Number(String(a.code).replace(/^IRM-/, "")) ||
-            Number.MAX_SAFE_INTEGER;
-          const numB =
-            Number(String(b.code).replace(/^IRM-/, "")) ||
-            Number.MAX_SAFE_INTEGER;
-          return numA - numB || a.code.localeCompare(b.code);
-        })
-        .filter(
-          (i) =>
-            i.name.toLowerCase().includes(q.toLowerCase()) ||
-            i.code.toLowerCase().includes(q.toLowerCase()) ||
-            i.category.toLowerCase().includes(q.toLowerCase()),
-        ),
-    [state.items, q],
-  );
+  const rows = useMemo(() => {
+    const minPrice =
+      filters.minPrice === "" ? null : Number(filters.minPrice);
+    const maxPrice =
+      filters.maxPrice === "" ? null : Number(filters.maxPrice);
+    const globalQuery = q.toLowerCase();
+
+    return [...state.items]
+      .sort((a, b) => {
+        const numA =
+          Number(String(a.code).replace(/^IRM-/, "")) ||
+          Number.MAX_SAFE_INTEGER;
+        const numB =
+          Number(String(b.code).replace(/^IRM-/, "")) ||
+          Number.MAX_SAFE_INTEGER;
+        return numA - numB || a.code.localeCompare(b.code);
+      })
+      .filter((item) => {
+        const latestPrice = latestPurchaseRate(state, item.id) ?? 0;
+        const globalMatch =
+          !globalQuery ||
+          `${item.name} ${item.code} ${item.category}`
+            .toLowerCase()
+            .includes(globalQuery);
+
+        return (
+          globalMatch &&
+          item.code.toLowerCase().includes(filters.code.toLowerCase()) &&
+          `${item.name} ${item.kind}`
+            .toLowerCase()
+            .includes(filters.item.toLowerCase()) &&
+          item.category
+            .toLowerCase()
+            .includes(filters.category.toLowerCase()) &&
+          (!filters.baseUnit || item.baseUnitId === filters.baseUnit) &&
+          (minPrice === null ||
+            !Number.isFinite(minPrice) ||
+            latestPrice >= minPrice) &&
+          (maxPrice === null ||
+            !Number.isFinite(maxPrice) ||
+            latestPrice <= maxPrice)
+        );
+      });
+  }, [state, q, filters]);
+
+  const updateFilter = (key: keyof typeof filters, value: string) => {
+    setFilters((current) => ({ ...current, [key]: value }));
+  };
 
   const persist = async (item: Item) => {
     try {
@@ -271,6 +307,30 @@ export function Items() {
   };
 
   const confirmDelete = (item: Item) => {
+    const recipeReferences = state.recipes.filter((recipe) => {
+      const usesItem = (lines: Recipe["lines"] | undefined) =>
+        lines?.some(
+          (line) => line.source === "item" && line.refId === item.id,
+        ) ?? false;
+      return (
+        usesItem(recipe.lines) ||
+        (recipe.batches?.some((batch) => usesItem(batch.lines)) ?? false)
+      );
+    });
+
+    if (recipeReferences.length > 0) {
+      const recipeList = recipeReferences
+        .map(
+          (recipe) =>
+            `- ${recipe.kind === "menu" ? "Menu recipe" : "Component recipe"}: ${recipe.name} (${recipe.code})`,
+        )
+        .join("\n");
+      window.alert(
+        `Cannot delete "${item.name}" (${item.code}). It is used by:\n${recipeList}`,
+      );
+      return;
+    }
+
     const confirmed = window.confirm(
       `Are you sure you want to delete the item "${item.name}" (${item.code})? This action cannot be undone.`,
     );
@@ -343,6 +403,81 @@ export function Items() {
               <th>Category</th>
               <th>Base</th>
               <th className="num">Latest price</th>
+              <th></th>
+            </tr>
+            <tr className="item-filter-row">
+              <th>
+                <input
+                  aria-label="Filter by item code"
+                  placeholder="Filter code"
+                  value={filters.code}
+                  onChange={(event) =>
+                    updateFilter("code", event.target.value)
+                  }
+                />
+              </th>
+              <th>
+                <input
+                  aria-label="Filter by item name or kind"
+                  placeholder="Filter item"
+                  value={filters.item}
+                  onChange={(event) =>
+                    updateFilter("item", event.target.value)
+                  }
+                />
+              </th>
+              <th>
+                <input
+                  aria-label="Filter by category"
+                  placeholder="Filter category"
+                  value={filters.category}
+                  onChange={(event) =>
+                    updateFilter("category", event.target.value)
+                  }
+                />
+              </th>
+              <th>
+                <select
+                  aria-label="Filter by base unit"
+                  value={filters.baseUnit}
+                  onChange={(event) =>
+                    updateFilter("baseUnit", event.target.value)
+                  }
+                >
+                  <option value="">All units</option>
+                  {state.units.map((unit) => (
+                    <option key={unit.id} value={unit.id}>
+                      {unit.code}
+                    </option>
+                  ))}
+                </select>
+              </th>
+              <th>
+                <div className="item-price-filter">
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    aria-label="Minimum latest price"
+                    placeholder="Min"
+                    value={filters.minPrice}
+                    onChange={(event) =>
+                      updateFilter("minPrice", event.target.value)
+                    }
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    aria-label="Maximum latest price"
+                    placeholder="Max"
+                    value={filters.maxPrice}
+                    onChange={(event) =>
+                      updateFilter("maxPrice", event.target.value)
+                    }
+                  />
+                </div>
+              </th>
               <th></th>
             </tr>
           </thead>

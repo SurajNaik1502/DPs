@@ -751,45 +751,72 @@ tr:hover td {
   margin: 0;
 }
 
+.manual-purchase-grid-wrap {
+  overflow: visible;
+}
+
 .manual-purchase-grid {
-  min-width: 1360px;
-  table-layout: fixed;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  table-layout: auto;
 }
 
-.manual-purchase-grid th:nth-child(1) {
-  width: 190px;
+.manual-purchase-grid thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
-.manual-purchase-grid th:nth-child(2) {
-  width: 170px;
+.manual-purchase-grid tbody {
+  display: grid;
+  gap: 12px;
+  padding: 10px;
 }
 
-.manual-purchase-grid th:nth-child(3) {
-  width: 340px;
+.manual-purchase-grid tbody tr {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
 }
 
-.manual-purchase-grid th:nth-child(4) {
-  width: 120px;
+.manual-purchase-grid tbody td {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
 }
 
-.manual-purchase-grid th:nth-child(5) {
-  width: 130px;
+.manual-purchase-grid tbody td::before {
+  content: attr(data-label);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 600;
 }
 
-.manual-purchase-grid th:nth-child(6) {
-  width: 150px;
+.manual-purchase-grid tbody td:nth-child(3),
+.manual-purchase-grid tbody td:last-child {
+  grid-column: 1 / -1;
 }
 
-.manual-purchase-grid th:nth-child(7) {
-  width: 120px;
+.manual-purchase-grid tbody td:last-child {
+  align-items: flex-end;
 }
 
-.manual-purchase-grid th:nth-child(8) {
-  width: 150px;
-}
-
-.manual-purchase-grid th:nth-child(9) {
-  width: 120px;
+.manual-purchase-grid tbody td:last-child::before {
+  content: "";
 }
 
 .purchase-grid th,
@@ -807,8 +834,12 @@ tr:hover td {
   font-size: 14px;
 }
 
+.manual-purchase-grid input,
+.manual-purchase-grid select,
+.manual-purchase-grid .purchase-item-picker,
 .manual-purchase-grid .purchase-item-search {
-  min-width: 300px;
+  width: 100%;
+  min-width: 0;
 }
 
 .purchase-item-picker {
@@ -887,6 +918,21 @@ tr:hover td {
 
 .item-review-grid {
   min-width: 720px;
+}
+
+.item-filter-row input,
+.item-filter-row select {
+  width: 100%;
+  min-width: 0;
+  padding: 7px;
+  font-size: 12px;
+}
+
+.item-price-filter {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  min-width: 110px;
 }
 
 @media (max-width: 640px) {

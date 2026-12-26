@@ -288,7 +288,7 @@ export function PurchasePage() {
     qty: 1,
     unitId: state.items[0]?.purchaseUnitId ?? "u-kg",
     rate: 0,
-    taxPct: 5,
+    taxPct: 0,
     freight: 0,
     createdBy: user?.id ?? "usr-purchase",
   });
@@ -652,7 +652,7 @@ export function PurchasePage() {
               )}
 
               {inputMode === "manual" && (
-                <div className="purchase-grid-wrap">
+                <div className="purchase-grid-wrap manual-purchase-grid-wrap">
                   <div className="purchase-grid-actions">
                     <strong>Manual purchase grid</strong>
                     <button
@@ -680,8 +680,9 @@ export function PurchasePage() {
                     <tbody>
                       {pendingImport.map((row, index) => (
                         <tr key={index}>
-                          <td>
+                          <td data-label="Batch">
                             <input
+                              aria-label={`Batch number for purchase row ${index + 1}`}
                               value={row.batchNo}
                               onChange={(e) =>
                                 updatePendingRow(
@@ -692,16 +693,17 @@ export function PurchasePage() {
                               }
                             />
                           </td>
-                          <td>
+                          <td data-label="Date">
                             <input
                               type="date"
+                              aria-label={`Date for purchase row ${index + 1}`}
                               value={row.date}
                               onChange={(e) =>
                                 updatePendingRow(index, "date", e.target.value)
                               }
                             />
                           </td>
-                          <td>
+                          <td data-label="Item">
                             {(() => {
                               const selectedItem = state.items.find(
                                 (item) => item.id === row.itemId,
@@ -762,13 +764,20 @@ export function PurchasePage() {
                                             `${item.code} ${item.name}`,
                                           ) === valueKey,
                                       );
-                                      if (chosenItem)
+                                      if (chosenItem) {
                                         setActiveManualItemRow(null);
-                                      else setActiveManualItemRow(index);
-                                      setManualItemSearch((current) => ({
-                                        ...current,
-                                        [index]: chosenItem ? "" : value,
-                                      }));
+                                        setManualItemSearch((current) => {
+                                          const next = { ...current };
+                                          delete next[index];
+                                          return next;
+                                        });
+                                      } else {
+                                        setActiveManualItemRow(index);
+                                        setManualItemSearch((current) => ({
+                                          ...current,
+                                          [index]: value,
+                                        }));
+                                      }
                                       setPendingImport((current) =>
                                         current.map((itemRow, rowIndex) =>
                                           rowIndex === index
@@ -804,12 +813,11 @@ export function PurchasePage() {
                                               event.preventDefault()
                                             }
                                             onClick={() => {
-                                              setManualItemSearch(
-                                                (current) => ({
-                                                  ...current,
-                                                  [index]: "",
-                                                }),
-                                              );
+                                              setManualItemSearch((current) => {
+                                                const next = { ...current };
+                                                delete next[index];
+                                                return next;
+                                              });
                                               setActiveManualItemRow(null);
                                               setPendingImport((current) =>
                                                 current.map(
@@ -839,10 +847,11 @@ export function PurchasePage() {
                               );
                             })()}
                           </td>
-                          <td>
+                          <td data-label="Qty">
                             <input
                               type="number"
                               step="any"
+                              aria-label={`Quantity for purchase row ${index + 1}`}
                               value={row.qty}
                               onChange={(e) =>
                                 updatePendingRow(
@@ -853,8 +862,9 @@ export function PurchasePage() {
                               }
                             />
                           </td>
-                          <td>
+                          <td data-label="Unit">
                             <select
+                              aria-label={`Unit for purchase row ${index + 1}`}
                               value={row.unitId}
                               onChange={(e) =>
                                 updatePendingRow(
@@ -871,10 +881,11 @@ export function PurchasePage() {
                               ))}
                             </select>
                           </td>
-                          <td>
+                          <td data-label="Rate">
                             <input
                               type="number"
                               step="any"
+                              aria-label={`Rate for purchase row ${index + 1}`}
                               value={row.rate}
                               onChange={(e) =>
                                 updatePendingRow(
@@ -885,10 +896,11 @@ export function PurchasePage() {
                               }
                             />
                           </td>
-                          <td>
+                          <td data-label="Tax %">
                             <input
                               type="number"
                               step="any"
+                              aria-label={`Tax percentage for purchase row ${index + 1}`}
                               value={row.taxPct}
                               onChange={(e) =>
                                 updatePendingRow(
@@ -899,10 +911,11 @@ export function PurchasePage() {
                               }
                             />
                           </td>
-                          <td>
+                          <td data-label="Freight">
                             <input
                               type="number"
                               step="any"
+                              aria-label={`Freight for purchase row ${index + 1}`}
                               value={row.freight}
                               onChange={(e) =>
                                 updatePendingRow(
@@ -913,7 +926,7 @@ export function PurchasePage() {
                               }
                             />
                           </td>
-                          <td>
+                          <td data-label="Actions">
                             <button
                               type="button"
                               className="btn ghost small"

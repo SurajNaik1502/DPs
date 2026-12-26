@@ -350,16 +350,56 @@ app.put('/api/items/:code', async (req, res) => {
 app.delete('/api/items/:code', async (req, res) => {
     try {
         const code = req.params.code;
-        const [purchases, recipeLines, batchItems, conversions] = await Promise.all([
+        const [purchases, recipeUsages, batchItems, conversions] = await Promise.all([
             pool.query('SELECT 1 FROM purchase WHERE item_code=$1 LIMIT 1', [code]),
-            pool.query('SELECT 1 FROM recipe_lines WHERE item_code=$1 LIMIT 1', [code]),
+            pool.query(`
+                SELECT DISTINCT r.recipe_code AS code, r.recipe_name AS name,
+                    CASE
+                        WHEN r.is_menuitem THEN 'menu'
+                        WHEN r.is_subrecipe THEN 'component'
+                        ELSE 'recipe'
+                    END AS kind
+                FROM recipe r
+                WHERE EXISTS (
+                    SELECT 1 FROM recipe_lines rl
+                    WHERE rl.recipe_code=r.recipe_code AND rl.item_code=$1
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM batch_recipe_lines brl
+                    JOIN batch_preparation bp
+                      ON bp.batch_preparation_key=brl.batch_preparation_key
+                    WHERE bp.recipe_code=r.recipe_code AND brl.item_code=$1
+                )
+                OR EXISTS (
+                    SELECT 1
+                    FROM batch_preparation_items bpi
+                    JOIN batch_preparation bp
+                      ON bp.batch_preparation_key=bpi.batch_preparation_key
+                    WHERE bp.recipe_code=r.recipe_code AND bpi.item_code=$1
+                )
+                ORDER BY kind, name, code
+            `, [code]),
             pool.query('SELECT 1 FROM batch_preparation_items WHERE item_code=$1 LIMIT 1', [code]),
             pool.query('SELECT 1 FROM unit_conversion WHERE item_code=$1 LIMIT 1', [code]),
         ]);
 
         const usages = [];
         if (purchases.rows.length) usages.push('purchase records');
-        if (recipeLines.rows.length) usages.push('component recipes');
+        const menuRecipes = recipeUsages.rows.filter((recipe) => recipe.kind === 'menu');
+        const componentRecipes = recipeUsages.rows.filter((recipe) => recipe.kind === 'component');
+        const otherRecipes = recipeUsages.rows.filter(
+            (recipe) => recipe.kind !== 'menu' && recipe.kind !== 'component',
+        );
+        if (menuRecipes.length) {
+            usages.push(`menu recipes: ${menuRecipes.map((recipe) => `${recipe.name} (${recipe.code})`).join(', ')}`);
+        }
+        if (componentRecipes.length) {
+            usages.push(`component recipes: ${componentRecipes.map((recipe) => `${recipe.name} (${recipe.code})`).join(', ')}`);
+        }
+        if (otherRecipes.length) {
+            usages.push(`recipes: ${otherRecipes.map((recipe) => `${recipe.name} (${recipe.code})`).join(', ')}`);
+        }
         if (batchItems.rows.length) usages.push('preparation batches');
         if (conversions.rows.length) usages.push('unit conversions');
 
