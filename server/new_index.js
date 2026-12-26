@@ -1146,6 +1146,21 @@ app.put('/api/recipes/:code', async (req, res) => {
 
         await client.query('BEGIN');
 
+        if ((r.kind || 'sub') === 'sub') {
+            const duplicateName = await client.query(`
+                SELECT recipe_code AS code FROM recipe
+                WHERE is_subrecipe=TRUE
+                  AND LOWER(TRIM(recipe_name))=LOWER(TRIM($1))
+                  AND recipe_code<>$2
+                LIMIT 1
+            `, [name, req.params.code]);
+            if (duplicateName.rows.length > 0) {
+                throw new Error(
+                    `Component recipe name "${name}" already exists (${duplicateName.rows[0].code}).`,
+                );
+            }
+        }
+
         if (code !== existingCode) {
             await client.query('UPDATE recipe SET recipe_code = $1 WHERE recipe_code = $2', [code, existingCode]);
         }

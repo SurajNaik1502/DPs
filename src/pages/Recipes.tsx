@@ -74,6 +74,7 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
     null,
   );
   const [editingBatchId, setEditingBatchId] = useState<string | null>(null);
+  const [cloningBatch, setCloningBatch] = useState(false);
   const [batchPrepDate, setBatchPrepDate] = useState(() =>
     localDateTimeValue(),
   );
@@ -156,6 +157,22 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
       recipe = { ...recipe, code: menuMaster.code, name: menuMaster.name };
     }
 
+    if (recipe.kind === "sub" && recipe.id) {
+      const duplicate = state.recipes.find(
+        (candidate) =>
+          candidate.kind === "sub" &&
+          candidate.id !== recipe.id &&
+          candidate.name.trim().toLocaleLowerCase() ===
+            recipe.name.trim().toLocaleLowerCase(),
+      );
+      if (duplicate) {
+        window.alert(
+          `A component recipe named "${duplicate.name}" already exists (${duplicate.code}).`,
+        );
+        return;
+      }
+    }
+
     const cleaned = {
       ...recipe,
       lines: recipe.lines.filter((l) => l.refId && l.qty > 0),
@@ -194,6 +211,7 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
       setItemSearch({});
       setActiveAutocomplete(null);
       setEditingBatchId(null);
+      setCloningBatch(false);
     } catch (error) {
       window.alert(
         error instanceof Error ? error.message : "Failed to save recipe",
@@ -424,6 +442,179 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
     }
   };
 
+  const exportRecipesExcel = () => {
+    const recipes = state.recipes.filter((recipe) => recipe.kind === kind);
+    const recipeSheet = XLSX.utils.aoa_to_sheet([
+      [
+        "ID",
+        "Code",
+        "Name",
+        "Kind",
+        "Yield Quantity",
+        "Yield Unit",
+        "Notes",
+        "Menu Master Code",
+        "Menu Master Name",
+        "Current Recipe Cost",
+        "Current Cost / Yield Unit",
+        "Current Cost / kg",
+        "Selling Price",
+      ],
+      ...recipes.map((recipe) => {
+        const total = recipeCost(state, recipe).total;
+        const menuMaster = state.menu.find(
+          (menu) =>
+            menu.id === recipe.menuMasterId || menu.code === recipe.code,
+        );
+        return [
+          recipe.id,
+          recipe.code,
+          recipe.name,
+          recipe.kind === "sub" ? "Component" : "Menu",
+          recipe.yieldQty,
+          unitCode(state, recipe.yieldUnitId),
+          recipe.notes,
+          menuMaster?.code ?? "",
+          menuMaster?.name ?? "",
+          total,
+          recipe.yieldQty > 0 ? total / recipe.yieldQty : "",
+          costPerKg(state, recipe).perKg ?? "",
+          recipe.sellingPrice ?? "",
+        ];
+      }),
+    ]);
+
+    const recipeLineSheet = XLSX.utils.aoa_to_sheet([
+      [
+        "Recipe ID",
+        "Recipe Code",
+        "Recipe Name",
+        "Line ID",
+        "Source Type",
+        "Reference Code",
+        "Reference Name",
+        "Quantity",
+        "Unit",
+      ],
+      ...recipes.flatMap((recipe) =>
+        recipe.lines.map((line) => {
+          const reference =
+            line.source === "item"
+              ? state.items.find((item) => item.id === line.refId)
+              : state.recipes.find(
+                  (candidate) => candidate.id === line.refId,
+                );
+          return [
+            recipe.id,
+            recipe.code,
+            recipe.name,
+            line.id,
+            line.source,
+            reference?.code ?? line.refId,
+            reference?.name ?? "",
+            line.qty,
+            unitCode(state, line.unitId),
+          ];
+        }),
+      ),
+    ]);
+
+    const batchRows: unknown[][] = [
+      [
+        "Batch ID",
+        "Recipe Code",
+        "Recipe Name",
+        "Prepared At",
+        "Yield Quantity",
+        "Yield Unit",
+        "Current Cost at Latest Purchase Rates",
+        "Current Cost / kg",
+        "Stored Batch Cost",
+        "Stored Cost / kg",
+        "Notes",
+      ],
+    ];
+    const batchLineRows: unknown[][] = [
+      [
+        "Batch ID",
+        "Recipe Code",
+        "Recipe Name",
+        "Line ID",
+        "Source Type",
+        "Reference Code",
+        "Reference Name",
+        "Quantity",
+        "Unit",
+      ],
+    ];
+
+    recipes.forEach((recipe) => {
+      (recipe.batches ?? []).forEach((batch) => {
+        const batchRecipe = {
+          ...recipe,
+          lines: batch.lines?.length ? batch.lines : recipe.lines,
+          yieldQty: batch.qty,
+          yieldUnitId: batch.unitId,
+        };
+        const currentBatchCost = recipeCost(state, batchRecipe).total;
+        const yieldKg = convertToKg(state, batch.qty, batch.unitId);
+        batchRows.push([
+          batch.id,
+          recipe.code,
+          recipe.name,
+          batch.madeAt,
+          batch.qty,
+          unitCode(state, batch.unitId),
+          currentBatchCost,
+          yieldKg && yieldKg > 0 ? currentBatchCost / yieldKg : "",
+          batch.batchCost ?? "",
+          batch.costPerKg ?? "",
+          batch.notes ?? "",
+        ]);
+
+        (batch.lines ?? []).forEach((line) => {
+          const reference =
+            line.source === "item"
+              ? state.items.find((item) => item.id === line.refId)
+              : state.recipes.find(
+                  (candidate) => candidate.id === line.refId,
+                );
+          batchLineRows.push([
+            batch.id,
+            recipe.code,
+            recipe.name,
+            line.id,
+            line.source,
+            reference?.code ?? line.refId,
+            reference?.name ?? "",
+            line.qty,
+            unitCode(state, line.unitId),
+          ]);
+        });
+      });
+    });
+
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, recipeSheet, "Recipes");
+    XLSX.utils.book_append_sheet(workbook, recipeLineSheet, "Recipe Lines");
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.aoa_to_sheet(batchRows),
+      "Batches",
+    );
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.aoa_to_sheet(batchLineRows),
+      "Batch Lines",
+    );
+    XLSX.writeFile(
+      workbook,
+      kind === "sub"
+        ? "component-recipes-export.xlsx"
+        : "menu-recipes-export.xlsx",
+    );
+  };
+
   const isComponent = kind === "sub";
   const matchingComponent =
     edit !== null &&
@@ -438,6 +629,7 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
 
   const startNewRecipe = () => {
     setEditingBatchId(null);
+    setCloningBatch(false);
     setBatchPrepDate(localDateTimeValue());
     setMenuMasterSearch(null);
     setItemSearch({});
@@ -478,6 +670,13 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
         </div>
       </div>
       <div className="item-page-actions">
+        <button
+          type="button"
+          className="btn ghost"
+          onClick={exportRecipesExcel}
+        >
+          Export Excel
+        </button>
         {isComponent && (
           <button
             type="button"
@@ -602,26 +801,28 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                       </td>
                       <td>
                         <div className="row-actions">
-                          {r.kind === "menu" && (
-                            <button
-                              className="btn ghost small"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setEditingBatchId(null);
-                                setMenuMasterSearch(null);
-                                setItemSearch({});
-                                setActiveAutocomplete(null);
-                                setEdit({
-                                  ...structuredClone(r),
-                                  menuMasterId:
-                                    r.menuMasterId ??
-                                    (r.kind === "menu" ? r.code : undefined),
-                                });
-                              }}
-                            >
-                              Edit
-                            </button>
-                          )}
+                          <button
+                            className="btn ghost small"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingBatchId(null);
+                              setCloningBatch(false);
+                              setMenuMasterSearch(null);
+                              setItemSearch({});
+                              setActiveAutocomplete(null);
+                              setEdit({
+                                ...structuredClone(r),
+                                ...(r.kind === "menu"
+                                  ? {
+                                      menuMasterId:
+                                        r.menuMasterId ?? r.code,
+                                    }
+                                  : {}),
+                              });
+                            }}
+                          >
+                            Edit
+                          </button>
                           {r.kind === "sub" && (
                             <button
                               type="button"
@@ -786,6 +987,7 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                                             className="btn ghost small"
                                             onClick={() => {
                                               setEditingBatchId(batch.id);
+                                              setCloningBatch(false);
                                               setBatchPrepDate(
                                                 localDateTimeValue(
                                                   batch.madeAt,
@@ -807,6 +1009,37 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
                                             }}
                                           >
                                             Edit batch
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="btn ghost small"
+                                            aria-label={`Copy batch from ${r.name} on ${new Date(batch.madeAt).toLocaleString()}`}
+                                            onClick={() => {
+                                              setEditingBatchId(null);
+                                              setCloningBatch(true);
+                                              setBatchPrepDate(
+                                                localDateTimeValue(),
+                                              );
+                                              setMenuMasterSearch(null);
+                                              setItemSearch({});
+                                              setActiveAutocomplete(null);
+                                              setEdit({
+                                                ...structuredClone(r),
+                                                id: "",
+                                                yieldQty: batch.qty,
+                                                yieldUnitId: batch.unitId,
+                                                lines: (
+                                                  batch.lines?.length
+                                                    ? batch.lines
+                                                    : r.lines
+                                                ).map((line) => ({
+                                                  ...structuredClone(line),
+                                                  id: uid("ln"),
+                                                })),
+                                              });
+                                            }}
+                                          >
+                                            Copy batch
                                           </button>
                                         </div>
                                       </div>
@@ -877,27 +1110,35 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
           title={
             editingBatchId
               ? "Edit batch"
-              : edit.id
-                ? "Edit recipe"
-                : matchingComponent
-                  ? "New batch for component recipe"
-                  : "New recipe"
+              : cloningBatch
+                ? "New batch from copy"
+                : edit.id
+                  ? "Edit recipe"
+                  : matchingComponent
+                    ? "New batch for component recipe"
+                    : "New recipe"
           }
           onClose={() => {
             setMenuMasterSearch(null);
             setItemSearch({});
             setActiveAutocomplete(null);
             setEdit(null);
+            setCloningBatch(false);
           }}
         >
-          {matchingComponent && (
+          {cloningBatch ? (
+            <p className="muted">
+              Batch values have been copied. Saving creates a new batch and
+              leaves the original unchanged.
+            </p>
+          ) : matchingComponent ? (
             <p className="muted">
               This name already exists. Saving will add a new batch to that
               component recipe.
             </p>
-          )}
+          ) : null}
           <div className="form-grid">
-            {editingBatchId && (
+            {(editingBatchId || cloningBatch) && (
               <div>
                 <label>Preparation date and time</label>
                 <input
@@ -1002,7 +1243,11 @@ export function Recipes({ kind = "sub" }: { kind?: "sub" | "menu" }) {
               <label>Name</label>
               <input
                 value={edit.name}
-                readOnly={edit.kind === "menu" || Boolean(editingBatchId)}
+                readOnly={
+                  edit.kind === "menu" ||
+                  Boolean(editingBatchId) ||
+                  cloningBatch
+                }
                 list={
                   edit.kind === "sub" ? "component-recipe-names" : undefined
                 }
