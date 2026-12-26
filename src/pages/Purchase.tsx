@@ -3,7 +3,12 @@ import * as XLSX from "xlsx";
 import { Modal } from "../components/Modal";
 import { landedCost } from "../lib/costing";
 import { fmtMoney, unitCode } from "../lib/units";
-import { importPurchasesToDb, savePurchaseToDb, useStore } from "../store/db";
+import {
+  deletePurchaseFromDb,
+  importPurchasesToDb,
+  savePurchaseToDb,
+  useStore,
+} from "../store/db";
 import type { Purchase } from "../types";
 
 export function PurchasePage() {
@@ -13,6 +18,9 @@ export function PurchasePage() {
   const [manualItemSearch, setManualItemSearch] = useState<
     Record<number, string>
   >({});
+  const [activeManualItemRow, setActiveManualItemRow] = useState<number | null>(
+    null,
+  );
   const [uploadStatus, setUploadStatus] = useState("");
   const [uploading, setUploading] = useState(false);
   const [pendingImport, setPendingImport] = useState<
@@ -94,6 +102,23 @@ export function PurchasePage() {
     } catch (error) {
       setUploadStatus(
         error instanceof Error ? error.message : "Failed to save purchase",
+      );
+    }
+  };
+
+  const deletePurchase = async (purchase: Purchase, itemName: string) => {
+    if (
+      !window.confirm(
+        `Delete purchase "${purchase.batchNo}" for "${itemName}"?`,
+      )
+    )
+      return;
+    try {
+      await deletePurchaseFromDb(purchase.id);
+      await refreshFromDb();
+    } catch (error) {
+      window.alert(
+        error instanceof Error ? error.message : "Failed to delete purchase",
       );
     }
   };
@@ -259,7 +284,7 @@ export function PurchasePage() {
     batchNo: "",
     date: new Date().toISOString().slice(0, 10),
     supplier: "",
-    itemId: state.items[0]?.id ?? "",
+    itemId: "",
     qty: 1,
     unitId: state.items[0]?.purchaseUnitId ?? "u-kg",
     rate: 0,
@@ -349,6 +374,7 @@ export function PurchasePage() {
           onClick={() => {
             setPendingImport([]);
             setManualItemSearch({});
+            setActiveManualItemRow(null);
             setInputMode(null);
             setUploadStatus("");
             setEdit({
@@ -356,7 +382,7 @@ export function PurchasePage() {
               batchNo: "",
               date: new Date().toISOString().slice(0, 10),
               supplier: "",
-              itemId: state.items[0]?.id ?? "",
+              itemId: "",
               qty: 1,
               unitId: state.items[0]?.purchaseUnitId ?? "u-kg",
               rate: 0,
@@ -408,12 +434,35 @@ export function PurchasePage() {
                       {fmtMoney(landedCost(p))}
                     </td>
                     <td data-label="Action">
-                      <button
-                        className="btn ghost small"
-                        onClick={() => setEdit(p)}
-                      >
-                        Edit
-                      </button>
+                      <div className="row-actions">
+                        <button
+                          className="btn ghost small"
+                          onClick={() => setEdit(p)}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="recipe-delete-button"
+                          aria-label={`Delete purchase ${p.batchNo}`}
+                          title="Delete purchase"
+                          onClick={() =>
+                            void deletePurchase(p, item?.name ?? p.itemId)
+                          }
+                        >
+                          <svg
+                            aria-hidden="true"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <path d="M3 6h18M8 6V4h8v2m3 0-.9 14H5.9L5 6m4 4v6m6-6v6" />
+                          </svg>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -432,6 +481,7 @@ export function PurchasePage() {
           onClose={() => {
             setPendingImport([]);
             setManualItemSearch({});
+            setActiveManualItemRow(null);
             setInputMode(null);
             setUploadStatus("");
             setEdit(null);
@@ -669,15 +719,35 @@ export function PurchasePage() {
                                     ).includes(query)
                                   : true,
                               );
+                              const suggestionsId = `purchase-item-suggestions-${index}`;
                               return (
-                                <div className="purchase-item-picker">
+                                <div
+                                  className="purchase-item-picker"
+                                  onBlur={(event) => {
+                                    const nextTarget = event.relatedTarget;
+                                    if (
+                                      !(nextTarget instanceof Node) ||
+                                      !event.currentTarget.contains(nextTarget)
+                                    ) {
+                                      setActiveManualItemRow(null);
+                                    }
+                                  }}
+                                >
                                   <input
                                     className="purchase-item-search"
                                     type="search"
                                     autoComplete="off"
                                     placeholder="Search item code or name"
                                     aria-label={`Search item for purchase row ${index + 1}`}
+                                    aria-autocomplete="list"
+                                    aria-expanded={
+                                      activeManualItemRow === index
+                                    }
+                                    aria-controls={suggestionsId}
                                     value={searchText}
+                                    onFocus={() =>
+                                      setActiveManualItemRow(index)
+                                    }
                                     onChange={(event) => {
                                       const value = event.target.value;
                                       const valueKey =
@@ -692,6 +762,9 @@ export function PurchasePage() {
                                             `${item.code} ${item.name}`,
                                           ) === valueKey,
                                       );
+                                      if (chosenItem)
+                                        setActiveManualItemRow(null);
+                                      else setActiveManualItemRow(index);
                                       setManualItemSearch((current) => ({
                                         ...current,
                                         [index]: chosenItem ? "" : value,
@@ -711,8 +784,9 @@ export function PurchasePage() {
                                       );
                                     }}
                                   />
-                                  {manualItemSearch[index] && (
+                                  {activeManualItemRow === index && (
                                     <div
+                                      id={suggestionsId}
                                       className="purchase-item-suggestions"
                                       role="listbox"
                                       aria-label="Matching items"
@@ -726,6 +800,9 @@ export function PurchasePage() {
                                             aria-selected={
                                               item.id === row.itemId
                                             }
+                                            onMouseDown={(event) =>
+                                              event.preventDefault()
+                                            }
                                             onClick={() => {
                                               setManualItemSearch(
                                                 (current) => ({
@@ -733,6 +810,7 @@ export function PurchasePage() {
                                                   [index]: "",
                                                 }),
                                               );
+                                              setActiveManualItemRow(null);
                                               setPendingImport((current) =>
                                                 current.map(
                                                   (itemRow, rowIndex) =>

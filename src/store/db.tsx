@@ -164,6 +164,18 @@ export async function savePurchaseToDb(purchase: {
   return response.json();
 }
 
+export async function deletePurchaseFromDb(id: string) {
+  const response = await fetch(
+    `${API_BASE}/api/purchases/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error || "Failed to delete purchase");
+  }
+  return response.json();
+}
+
 export async function saveRecipeToDb(recipe: {
   id?: string;
   code: string;

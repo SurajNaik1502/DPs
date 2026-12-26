@@ -484,6 +484,19 @@ app.put('/api/purchases/:id', async (req, res) => {
     }
 });
 
+app.delete('/api/purchases/:id', async (req, res) => {
+    try {
+        const result = await pool.query(
+            'DELETE FROM purchase WHERE purchase_id=$1 RETURNING purchase_id',
+            [req.params.id],
+        );
+        if (result.rows.length === 0) return res.status(404).json({ error: 'Purchase not found' });
+        res.json({ deleted: true, id: result.rows[0].purchase_id });
+    } catch (error) {
+        res.status(400).json({ error: error.message });
+    }
+});
+
 app.post('/api/purchases/bulk', async (req, res) => {
     const client = await pool.connect();
     try {
