@@ -619,6 +619,107 @@ app.post('/api/menu', async (req, res) => {
     }
 });
 
+app.post('/api/menu/bulk', async (req, res) => {
+    const menus = Array.isArray(req.body) ? req.body : req.body.menus;
+    if (!Array.isArray(menus) || menus.length === 0) {
+        return res.status(400).json({ error: 'No menu rows provided' });
+    }
+
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        await client.query('LOCK TABLE menu_master IN SHARE ROW EXCLUSIVE MODE');
+
+        const existingCodes = await client.query(`
+            SELECT menu_code FROM menu_master
+            WHERE menu_code ~ '^MNU-[0-9]+$'
+            ORDER BY CAST(SUBSTRING(menu_code FROM '([0-9]+)$') AS INTEGER) DESC
+            LIMIT 1
+        `);
+        let nextCodeNumber = existingCodes.rows[0]
+            ? Number(existingCodes.rows[0].menu_code.replace(/[^0-9]/g, ''))
+            : 0;
+        const imported = [];
+        const importedNames = new Set();
+
+        for (let index = 0; index < menus.length; index += 1) {
+            const menu = menus[index];
+            const rowNumber = index + 2;
+            const name = String(menu.name || '').trim();
+            const portionQty = Number(menu.portionQty);
+            const sellingPrice = Number(menu.sellingPrice ?? 0);
+            const rawPortionUnit = String(
+                menu.portionUnitId || menu.portionUnit || '',
+            ).trim();
+
+            if (!name) throw new Error(`Row ${rowNumber}: Menu name is required`);
+            if (!Number.isFinite(portionQty) || !(portionQty > 0)) {
+                throw new Error(`Row ${rowNumber}: Portion quantity must be greater than zero`);
+            }
+            if (!Number.isFinite(sellingPrice) || sellingPrice < 0) {
+                throw new Error(`Row ${rowNumber}: Selling price must be zero or greater`);
+            }
+            if (!rawPortionUnit) {
+                throw new Error(`Row ${rowNumber}: Portion unit is required`);
+            }
+            const portionUnitCode = normalizeUnitCode(rawPortionUnit);
+            const normalizedName = name.toLowerCase();
+            if (importedNames.has(normalizedName)) {
+                throw new Error(`Row ${rowNumber}: Duplicate menu name "${name}" in the import`);
+            }
+            importedNames.add(normalizedName);
+
+            const duplicateName = await client.query(`
+                SELECT menu_code FROM menu_master
+                WHERE LOWER(TRIM(menu_name))=LOWER(TRIM($1))
+                LIMIT 1
+            `, [name]);
+            if (duplicateName.rows.length > 0) {
+                throw new Error(
+                    `Row ${rowNumber}: Menu item "${name}" already exists (${duplicateName.rows[0].menu_code}).`,
+                );
+            }
+
+            const unitResult = await client.query(
+                'SELECT code FROM units WHERE UPPER(code)=UPPER($1) LIMIT 1',
+                [portionUnitCode],
+            );
+            if (unitResult.rows.length === 0) {
+                throw new Error(`Row ${rowNumber}: Unknown portion unit "${portionUnitCode}"`);
+            }
+
+            nextCodeNumber += 1;
+            const code = `MNU-${String(nextCodeNumber).padStart(3, '0')}`;
+            const result = await client.query(`
+                INSERT INTO menu_master (
+                    menu_code, menu_name, recipe_code, portion_qty,
+                    portion_unit_code, selling_price, is_active
+                ) VALUES ($1,$2,NULL,$3,$4,$5,TRUE)
+                RETURNING menu_code AS id, menu_code AS code, menu_name AS name,
+                    recipe_code AS "recipeId", portion_qty AS "portionQty",
+                    portion_unit_code AS "portionUnitId", selling_price AS "sellingPrice",
+                    is_active AS active
+            `, [code, name, portionQty, unitResult.rows[0].code, sellingPrice]);
+
+            if (sellingPrice > 0) {
+                await client.query(
+                    'INSERT INTO menu_price_history (menu_code, price) VALUES ($1,$2)',
+                    [code, sellingPrice],
+                );
+            }
+            imported.push(result.rows[0]);
+        }
+
+        await client.query('COMMIT');
+        res.status(201).json({ imported: imported.length, menus: imported });
+    } catch (error) {
+        await client.query('ROLLBACK');
+        res.status(400).json({ error: error.message });
+    } finally {
+        client.release();
+    }
+});
+
 app.put('/api/menu/:code', async (req, res) => {
     try {
         const code = req.params.code;
