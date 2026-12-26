@@ -31,6 +31,19 @@ const normalizeUnitCode = (unit) => {
     }[value] || value;
 };
 
+const generateNextMenuCode = async (client) => {
+    const result = await client.query(`
+        SELECT menu_code FROM menu_master
+        WHERE menu_code ~ '^MNU-[0-9]+$'
+        ORDER BY CAST(SUBSTRING(menu_code FROM '([0-9]+)$') AS INTEGER) DESC
+        LIMIT 1
+    `);
+    const current = result.rows[0]
+        ? Number(result.rows[0].menu_code.replace(/[^0-9]/g, ''))
+        : 0;
+    return `MNU-${String(current + 1).padStart(3, '0')}`;
+};
+
 const inferItemCategory = (description) => {
     const text = String(description || '').toLowerCase();
     if (/oil|ghee|butter|dalda/.test(text)) return 'Oils & Fats';
@@ -570,6 +583,7 @@ app.get('/api/recipes', async (_req, res) => {
 });
 
 app.post('/api/menu', async (req, res) => {
+    const client = await pool.connect();
     try {
         const name = String(req.body.name || '').trim();
         const portionQty = Number(req.body.portionQty);
@@ -580,26 +594,21 @@ app.post('/api/menu', async (req, res) => {
         if (!(portionQty > 0)) return res.status(400).json({ error: 'Portion quantity must be greater than zero' });
         if (sellingPrice < 0) return res.status(400).json({ error: 'Selling price cannot be negative' });
 
-        const duplicateName = await pool.query(`
+        await client.query('BEGIN');
+        await client.query('LOCK TABLE menu_master IN SHARE ROW EXCLUSIVE MODE');
+
+        const duplicateName = await client.query(`
             SELECT menu_code AS code FROM menu_master
             WHERE LOWER(TRIM(menu_name))=LOWER(TRIM($1)) LIMIT 1
         `, [name]);
         if (duplicateName.rows.length > 0) {
+            await client.query('ROLLBACK');
             return res.status(409).json({ error: `Duplicate menu item: "${name}" already exists (${duplicateName.rows[0].code}).` });
         }
 
-        const codeResult = await pool.query(`
-            SELECT menu_code FROM menu_master
-            WHERE menu_code ~ '^MNU-[0-9]+$'
-            ORDER BY CAST(SUBSTRING(menu_code FROM '([0-9]+)$') AS INTEGER) DESC
-            LIMIT 1
-        `);
-        const current = codeResult.rows[0]
-            ? Number(codeResult.rows[0].menu_code.replace(/[^0-9]/g, ''))
-            : 0;
-        const code = `MNU-${String(current + 1).padStart(3, '0')}`;
+        const code = await generateNextMenuCode(client);
 
-        const result = await pool.query(`
+        const result = await client.query(`
             INSERT INTO menu_master (
                 menu_code, menu_name, recipe_code, portion_qty,
                 portion_unit_code, selling_price, is_active
@@ -611,11 +620,15 @@ app.post('/api/menu', async (req, res) => {
         `, [code, name, portionQty, portionUnitCode, sellingPrice, req.body.active !== false]);
 
         if (sellingPrice > 0) {
-            await pool.query('INSERT INTO menu_price_history (menu_code, price) VALUES ($1,$2)', [code, sellingPrice]);
+            await client.query('INSERT INTO menu_price_history (menu_code, price) VALUES ($1,$2)', [code, sellingPrice]);
         }
+        await client.query('COMMIT');
         res.status(201).json({ ...result.rows[0], priceHistory: [] });
     } catch (error) {
+        await client.query('ROLLBACK');
         res.status(400).json({ error: error.message });
+    } finally {
+        client.release();
     }
 });
 
@@ -630,15 +643,6 @@ app.post('/api/menu/bulk', async (req, res) => {
         await client.query('BEGIN');
         await client.query('LOCK TABLE menu_master IN SHARE ROW EXCLUSIVE MODE');
 
-        const existingCodes = await client.query(`
-            SELECT menu_code FROM menu_master
-            WHERE menu_code ~ '^MNU-[0-9]+$'
-            ORDER BY CAST(SUBSTRING(menu_code FROM '([0-9]+)$') AS INTEGER) DESC
-            LIMIT 1
-        `);
-        let nextCodeNumber = existingCodes.rows[0]
-            ? Number(existingCodes.rows[0].menu_code.replace(/[^0-9]/g, ''))
-            : 0;
         const imported = [];
         const importedNames = new Set();
 
@@ -688,8 +692,7 @@ app.post('/api/menu/bulk', async (req, res) => {
                 throw new Error(`Row ${rowNumber}: Unknown portion unit "${portionUnitCode}"`);
             }
 
-            nextCodeNumber += 1;
-            const code = `MNU-${String(nextCodeNumber).padStart(3, '0')}`;
+            const code = await generateNextMenuCode(client);
             const result = await client.query(`
                 INSERT INTO menu_master (
                     menu_code, menu_name, recipe_code, portion_qty,
